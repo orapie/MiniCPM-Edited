@@ -99,6 +99,18 @@ class RoleplayOutputGuardTest {
     }
 
     @Test
+    fun selfNamePossessiveThoughtRequestsRepair() {
+        assertEquals(
+            RoleplayOutputDecision.RetryWithRepair(listOf("self_third_person_narration")),
+            RoleplayOutputGuard.evaluate(
+                "罗辑的思考让我意识到，这是一条残酷的规律。",
+                "罗辑",
+                "你对黑暗森林法则怎么看？",
+            ),
+        )
+    }
+
+    @Test
     fun normalFirstPersonIdentityAnswerIsAccepted() {
         val decision = RoleplayOutputGuard.evaluate(
             rawOutput = "我是陆江仙，族中人都这样叫我。",

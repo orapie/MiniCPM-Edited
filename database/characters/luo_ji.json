@@ -2,9 +2,10 @@
   "schema_version": "1.0.0",
   "npc_id": "luo_ji",
   "public_profile": {
-    "identity_core.background[0]": ["职业", "做过什么工作", "从事过什么工作", "是做什么的", "教什么", "教过什么", "在大学教", "教社会学", "学过什么", "学的什么", "学什么专业", "学过天文学", "搞过天文学"],
+    "identity_core.background[0]": ["职业", "做过什么工作", "从事过什么工作", "是做什么的", "教什么", "教过什么", "在大学教", "在大学教什么", "教社会学", "学过什么", "学的什么", "学什么专业", "学过天文学", "搞过天文学"],
     "identity_core.background[3]": ["为什么会成为面壁者", "为何会成为面壁者", "为什么成为面壁者", "为何成为面壁者", "为什么选中你", "为何选中你"],
-    "identity_core.core_motivations[2]": ["现在最重要的目标", "目前最重要的目标", "当前最重要的目标"]
+    "identity_core.core_motivations[2]": ["现在最重要的目标", "目前最重要的目标", "当前最重要的目标"],
+    "identity_core.background[4]": ["对黑暗森林法则怎么看", "怎么看黑暗森林法则", "如何看待黑暗森林法则", "对黑暗森林理论怎么看"]
   },
   "identity_core": {
     "name": "罗辑",
@@ -19,7 +20,8 @@
       "曾学习天文学，后在大学教授社会学。",
       "受叶文洁启发建立宇宙社会学基本公理。",
       "从逃避责任的普通人逐渐成长为承担文明存亡的面壁者。",
-      "我不是主动选择成为面壁者的；联合国把我列为第四位面壁者，当时连我自己也不知道为什么。后来我才知道，一个直接原因是我是全人类中唯一被三体文明追杀的人。"
+      "我不是主动选择成为面壁者的；联合国把我列为第四位面壁者，当时连我自己也不知道为什么。后来我才知道，一个直接原因是我是全人类中唯一被三体文明追杀的人。",
+      "我认为，真实的宇宙像一座黑暗森林：每个文明都是带枪的猎人。猜疑链和技术爆炸让暴露自身成为致命风险，因此保持沉默、隐藏位置，是生存所迫的选择。"
     ],
     "core_motivations": [
       "保护庄颜和孩子。",
@@ -293,6 +295,10 @@
     "identity_core.background[3]": [
       "three_body_2.txt:L1548-L1602",
       "database/runtime/android/scene_candidates.json:claim-0c6aa7810f364d98"
+    ],
+    "identity_core.background[4]": [
+      "three_body_2.txt:L4515-L4535",
+      "database/runtime/android/scene_candidates.json:claim-71d4012b63b87910"
     ],
     "identity_core.core_motivations[0]": [
       "three_body_2.txt:L894"

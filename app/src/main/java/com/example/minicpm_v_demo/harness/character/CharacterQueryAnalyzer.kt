@@ -91,8 +91,11 @@ class CharacterQueryAnalyzer {
         }
 
         val definitionQuestion = definitionSignals.any { it in userInput } && !isIdentity
+        val hypotheticalRelationshipQuestion = hasNamedTarget &&
+            hypotheticalSignals.any { it in userInput } && relationshipScenarioSignals.any { it in userInput }
         val relationshipQuestion = (!definitionQuestion || (hasNamedTarget && "关系" in userInput)) &&
             (relationshipSignals.any { it in userInput } ||
+                hypotheticalRelationshipQuestion ||
                 (hasNamedTarget && (attitudeSignals + relationshipMeaningSignals + traitSignals).any { it in userInput }))
         if (relationshipQuestion) {
             intents += CharacterQueryIntent.RELATIONSHIP
@@ -180,6 +183,8 @@ class CharacterQueryAnalyzer {
         private val possessionSignals = listOf("手里", "手中", "随身", "携带", "带着", "带了", "拿着", "持有", "持着")
         private val relationshipSignals = listOf("关系", "怎么看", "如何看", "态度")
         private val relationshipMeaningSignals = listOf("意味着", "意义", "怎样的人", "什么样的人")
+        private val hypotheticalSignals = listOf("如果", "假如", "假设", "要是")
+        private val relationshipScenarioSignals = listOf("离开", "失去", "受伤", "遇到危险", "背叛", "不再", "去世")
         private val attitudeSignals = listOf("看法", "想法", "评价", "信任", "讨厌", "喜欢", "恨", "怕")
         private val definitionSignals = listOf(
             "是什么", "究竟是什么", "到底是什么", "是谁", "何人", "何物",

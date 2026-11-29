@@ -152,7 +152,8 @@ internal object RoleplayLeakClassifier {
             (asksExperience && secondPersonExperienceAnswer.containsMatchIn(unquoted))) {
             add(RoleplayOutputSignal(RoleplayLeakRule.SELF_SECOND_PERSON_NARRATION, "answer addresses player as the character"))
         }
-        if (names.any { selfThirdPersonPattern(it).containsMatchIn(unquoted) } ||
+        if (names.any { selfThirdPersonPattern(it).containsMatchIn(unquoted) ||
+                selfThirdPersonPossessivePattern(it).containsMatchIn(unquoted) } ||
             (asksIdentity && names.any { thirdPersonIdentityAnswer(it).containsMatchIn(unquoted) }) ||
             (asksExperience && thirdPersonExperienceAnswer.containsMatchIn(unquoted))) {
             add(RoleplayOutputSignal(RoleplayLeakRule.SELF_THIRD_PERSON_NARRATION, "character narration at sentence start"))
@@ -260,6 +261,10 @@ internal object RoleplayLeakClassifier {
 
     private fun selfNarrationPattern(characterName: String): Regex = Regex(
         "${Regex.escape(characterName)}[，、 ]*(?:沉默|转身|抬眼|皱眉|心想|说道|说|答道|开口)",
+    )
+
+    private fun selfThirdPersonPossessivePattern(name: String): Regex = Regex(
+        "${Regex.escape(name)}的(?:思考|想法|观点|判断|经历|选择|做法|处境|责任|目标|内心)",
     )
 
     private const val THINK_OPEN = "<think>"

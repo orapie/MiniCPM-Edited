@@ -152,6 +152,8 @@ class CharacterPromptCompilerTest {
 
         assertEquals("ready", compiled.debug.knowledgeGraphStatus)
         assertTrue(compiled.debug.selectedItems.any { it.id == "reviewed-luo-ji-civilization-axioms" })
+        assertTrue(compiled.debug.authoritativeReplyAvailable)
+        assertTrue(compiled.authoritativeReply!!.contains("叶文洁向我提出两条宇宙社会学公理"))
         assertTrue(compiled.debug.knowledgeGraphDecisions.any { it.claimId == "reviewed-luo-ji-civilization-axioms" })
         assertFalse(compiled.messages[0].content.contains("叶文洁向罗辑提出"))
         assertEquals(0, compiled.debug.knowledgeGraphInjectedChars)

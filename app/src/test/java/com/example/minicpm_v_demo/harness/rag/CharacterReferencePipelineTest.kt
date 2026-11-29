@@ -1,6 +1,7 @@
 package com.example.minicpm_v_demo.harness.rag
 
 import com.example.minicpm_v_demo.harness.character.CharacterPromptDebug
+import com.example.minicpm_v_demo.harness.character.CharacterRelationship
 import com.example.minicpm_v_demo.harness.character.HarnessChatMessage
 import com.example.minicpm_v_demo.harness.context.CompressedConversationContext
 import com.example.minicpm_v_demo.harness.data.database.DatabaseBundleValidator
@@ -9,6 +10,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CharacterReferencePipelineTest {
+    @Test fun relationshipOnlyQuestionDropsExternalPlotButKeepsCardRelationship() {
+        val debug = CharacterPromptDebug(
+            "luo_ji", "evt-125", 900, 0, 0, false, emptyList(), emptyList(), emptyList(),
+            requestedKnowledgeSurfaces = listOf("RELATIONSHIP"),
+        )
+        val messages = listOf(HarnessChatMessage("system", "角色规则"), HarnessChatMessage("user", "问题"))
+        val external = SearchResult(
+            RagChunk("plot", "无关的地下城剧情。", "database/test", 1, 1, mapOf("claim_id" to "plot")),
+            0.9,
+        )
+        val relationship = CharacterRelationship(
+            targetName = "庄颜",
+            relationshipType = "妻子与情感支点",
+            attitude = "深爱并珍视她和孩子",
+            evidenceRefs = listOf("three_body_2.txt:L1"),
+        )
+
+        val prompt = CharacterRagPromptBuilder().build(
+            messages, "如果庄颜离开你，你会怎么做？", listOf(external), debug,
+            relationshipFacts = listOf(relationship),
+        )
+
+        assertTrue(prompt.references.isEmpty())
+        assertTrue(prompt.sources.isEmpty())
+        assertFalse(prompt.messages.last().content.contains("地下城"))
+        assertTrue(prompt.messages.last().content.contains("妻子与情感支点"))
+        assertTrue(prompt.messages.last().content.contains("按事情已经发生后的现实回答"))
+        assertTrue(prompt.messages.last().content.contains("不要把已经离开的人写成仍在身边"))
+    }
+
     @Test fun cutoffFiltersFutureCrossingUnknownAndUnreviewedFacts() {
         val bundle = DatabaseBundleValidator.validate(databaseTestSource())
         val cutoff = bundle.cutoffs.getValue("evt-001").toInt()

@@ -101,6 +101,18 @@ class CharacterQueryAnalyzerTest {
     }
 
     @Test
+    fun routesNamedHypotheticalToRelationshipWithoutStoryFacts() {
+        val analysis = analyzer.analyze(
+            "如果庄颜离开你，你会怎么做？",
+            listOf("罗辑", "史强", "庄颜"),
+        )
+
+        assertTrue(analysis.hasIntent(CharacterQueryIntent.RELATIONSHIP))
+        assertEquals(setOf(CharacterKnowledgeSurface.RELATIONSHIP), analysis.requestedSurfaces)
+        assertFalse(analysis.requests(CharacterKnowledgeSurface.STORY_FACT))
+    }
+
+    @Test
     fun unknownQuestionIsExplicitAndDoesNotPretendToRequestStoryEvidence() {
         val analysis = analyze("嗯……")
 

@@ -7,7 +7,7 @@
     "v2": true,
     "vector": true
   },
-  "dataset_fingerprint": "4a8d44a1165937a3fc9045f0a2543c23cc45a1e1b46114a500ef85558fd9e971",
+  "dataset_fingerprint": "e19ca9fe8242686c9abd016d533a20421a7550692dbee12f31d95a8a2b962c3f",
   "dataset_id": "three_body_2",
   "dataset_version": "2026-11-03-bge-stage2",
   "default_character_id": "luo_ji",
@@ -30,7 +30,7 @@
     },
     {
       "path": "characters/luo_ji.json",
-      "sha256": "b31b86498a7e2095cfe21d42b92fc0f5b01a7f4782073ae42cfbace4a7480cd9"
+      "sha256": "e02afb5a06d8d619284bc4b9f5200a3470da86c361383efe0f678df9be94ab80"
     },
     {
       "path": "characters/shi_qiang.json",

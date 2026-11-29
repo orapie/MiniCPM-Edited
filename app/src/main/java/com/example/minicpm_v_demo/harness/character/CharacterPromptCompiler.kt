@@ -220,6 +220,20 @@ class CharacterPromptCompiler(
         val optionalItems = mutableListOf<PromptCandidate>()
         val graphPreDropped = mutableListOf<DroppedPromptItem>()
         val completePublicFact = completePublicProfileFact(npc, userInput, publicFacts)
+        val reviewedKnowledgeCandidates = graphFacts
+            .filter { fact ->
+                fact.claimId.startsWith("reviewed-") &&
+                    fact.matchedTerms.size >= 2 &&
+                    fact.confidence >= 0.9 &&
+                    fact.score >= 0.35
+            }
+            .sortedByDescending { it.score }
+        val reviewedKnowledgeReply = reviewedKnowledgeCandidates.firstOrNull()
+            ?.takeIf { best ->
+                val runnerUp = reviewedKnowledgeCandidates.getOrNull(1)
+                runnerUp == null || best.score - runnerUp.score >= 0.10
+            }
+            ?.statement
         val authoritativeReply = AuthoritativeRoleplayReply.resolve(
             characterName = npc.identity.name,
             userInput = userInput,
@@ -227,6 +241,7 @@ class CharacterPromptCompiler(
             dynamicState = dynamicState,
             relationships = npc.relationships,
             reviewedProfileReply = completePublicFact?.statement,
+            reviewedKnowledgeReply = reviewedKnowledgeReply,
         )
         var profileChars = 0
         val profileCandidates = if (queryPlan.retrieveProfile) {

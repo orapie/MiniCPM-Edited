@@ -72,7 +72,7 @@ class TurnTimingUiDeviceTest {
             assertTrue("${case.id}: turn did not enter busy state", waitUntil(10_000) {
                 onMain(instrumentation) { !send.isEnabled }
             })
-            assertTrue("${case.id}: turn did not finish within eight minutes", waitUntil(480_000) {
+            assertTrue("${case.id}: turn did not finish within eight minutes", waitUntilStable(480_000, 750) {
                 onMain(instrumentation) { input.isEnabled && send.isEnabled }
             })
             Log.i(CASE_TAG, "case_id=${case.id} event=case_end")
@@ -95,6 +95,21 @@ class TurnTimingUiDeviceTest {
             Thread.sleep(250)
         }
         return condition()
+    }
+
+    private fun waitUntilStable(timeoutMs: Long, stableMs: Long, condition: () -> Boolean): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var stableSince = 0L
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) {
+                if (stableSince == 0L) stableSince = System.currentTimeMillis()
+                if (System.currentTimeMillis() - stableSince >= stableMs) return true
+            } else {
+                stableSince = 0L
+            }
+            Thread.sleep(100)
+        }
+        return false
     }
 
     private data class QuestionCase(val id: String, val question: String)

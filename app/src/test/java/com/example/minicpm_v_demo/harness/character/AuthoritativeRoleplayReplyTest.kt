@@ -54,11 +54,30 @@ class AuthoritativeRoleplayReplyTest {
     }
 
     @Test
+    fun leavesOpenRelationshipHypotheticalsForModelReasoning() {
+        assertEquals(null, resolve("如果庄颜离开你，你会怎么做？"))
+    }
+
+    @Test
     fun refusesPlayerPrivateCredentialsDeterministically() {
         assertEquals(
             "我不知道，也无法查看你的私人凭证。",
             resolve("你知道我的手机密码吗？"),
         )
+    }
+
+    @Test
+    fun returnsReviewedKnowledgeInFirstPerson() {
+        val answer = AuthoritativeRoleplayReply.resolve(
+            characterName = "罗辑",
+            userInput = "叶文洁提出的宇宙社会学公理是什么？",
+            analysis = analyzer.analyze("叶文洁提出的宇宙社会学公理是什么？", listOf("罗辑", "史强", "庄颜")),
+            dynamicState = state,
+            relationships = relationships,
+            reviewedKnowledgeReply = "叶文洁向罗辑提出两条宇宙社会学公理。",
+        )
+
+        assertEquals("叶文洁向我提出两条宇宙社会学公理。", answer)
     }
 
     private fun resolve(question: String, reviewedProfileReply: String? = null): String? =

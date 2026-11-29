@@ -211,14 +211,16 @@ internal object RoleplayLeakClassifier {
         return closing.isNotEmpty() && questionInOpenQuote
     }
     private val metaPromptPattern = Regex(
-        "角色卡|系统提示|提示词|开发者指令|\\bprompt\\b",
+        "角色卡|系统提示|提示词|开发者指令|检索资料|玩家|" +
+            "(?:根据|依据)[^。！？；\\n]{0,8}(?:资料|检索结果)|\\bprompt\\b",
         RegexOption.IGNORE_CASE,
     )
     // Deliberately avoids bare “身份/资料/规则” so normal first-person
     // self-introductions are not classified as internal field leakage.
     private val internalFieldLabelPattern = Regex(
         "角色身份\\s*(?:[：:]|是|为)|角色边界|资料依据|本轮回答证据|" +
-            "当前可确认(?:的)?随身物品|与自身有关(?:的)?背景|与此刻有关(?:的)?处境|可依据\\s*(?:[：:]|是|为)",
+        "当前可确认(?:的)?随身物品|与自身有关(?:的)?背景|与此刻有关(?:的)?处境|可依据\\s*(?:[：:]|是|为)|" +
+            "(?:一个|这个)角色",
     )
     private val templateTokenPattern = Regex(
         // Android's ICU regex parser requires both closing braces to be escaped.
@@ -252,7 +254,8 @@ internal object RoleplayLeakClassifier {
     private fun selfThirdPersonPattern(name: String): Regex = Regex(
         "(?:^|[。！？!?；;，,\\n])\\s*${Regex.escape(name)}[，、 ]*" +
             "(?:(?:一直|仍然|已经|正在|曾经|曾|全心|专心|一心|可能|仍|正|又)(?:在)?|在)?" +
-            "(?:思考|想着|心想|决定|决心|投入|想探讨|从事|担任|做过|参与过|转身|抬眼|皱眉|沉默|说道|答道|开口|说)(?!明)",
+            "(?:思考|想着|心想|决定|决心|投入|想探讨|从事|担任|做过|参与过|转身|抬眼|皱眉|沉默|" +
+            "说道|答道|开口|说|认为|觉得|理解|发现|提出|比喻|把)(?!明)",
     )
 
     private fun selfNarrationPattern(characterName: String): Regex = Regex(

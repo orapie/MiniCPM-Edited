@@ -77,6 +77,30 @@ class CharacterQueryAnalyzerTest {
     }
 
     @Test
+    fun routesNamedPersonMeaningAndTraitsToRelationship() {
+        val names = listOf("罗辑", "史强", "庄颜")
+        val meaning = analyzer.analyze("庄颜对你意味着什么？", names)
+        val traits = analyzer.analyze("史强是一个怎样的人？", names)
+
+        for (analysis in listOf(meaning, traits)) {
+            assertTrue(analysis.hasIntent(CharacterQueryIntent.RELATIONSHIP))
+            assertEquals(setOf(CharacterKnowledgeSurface.RELATIONSHIP), analysis.requestedSurfaces)
+            assertFalse(analysis.hasIntent(CharacterQueryIntent.TRAITS))
+        }
+    }
+
+    @Test
+    fun routesExplicitSelfGoalToCurrentState() {
+        val analysis = analyzer.analyze(
+            "用一句话说明你现在最重要的目标。",
+            listOf("罗辑", "史强", "庄颜"),
+        )
+
+        assertTrue(analysis.hasIntent(CharacterQueryIntent.STATE_GOAL))
+        assertEquals(setOf(CharacterKnowledgeSurface.STATE), analysis.requestedSurfaces)
+    }
+
+    @Test
     fun unknownQuestionIsExplicitAndDoesNotPretendToRequestStoryEvidence() {
         val analysis = analyze("嗯……")
 

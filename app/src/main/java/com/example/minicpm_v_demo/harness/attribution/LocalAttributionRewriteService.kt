@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.example.minicpm_v_demo.AttributionDeadlineExceeded
 import com.example.minicpm_v_demo.AttributionLlamaEngine
+import com.example.minicpm_v_demo.harness.TurnTimingLogger
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 
@@ -54,6 +55,7 @@ class LocalAttributionRewriteService(
                         maxOutputTokens = budget,
                         grammar = AgentAAttributionCodec.grammar(referenceCount),
                         deadlineNanos = deadlineNanos,
+                        traceId = request.raw.traceId,
                     )
                     AttributionAgentResult.Draft(
                         AgentAAttributionCodec.decode(output, request.raw),
@@ -73,12 +75,22 @@ class LocalAttributionRewriteService(
         }
         Log.i(
             TAG,
-            "AGENT_A_REQUEST model=${files.entry.model.id} references=$referenceCount " +
+            "AGENT_A_REQUEST trace_id=${request.raw.traceId ?: "n/a"} " +
+                "model=${files.entry.model.id} references=$referenceCount " +
                 "elapsed_ms=${(System.nanoTime() - startedAt) / 1_000_000L} " +
                 "result=${when (result) {
                     is AttributionAgentResult.Draft -> "success"
                     is AttributionAgentResult.Fallback -> result.reason
                 }} circuit_open=$circuitOpenAfterTimeout",
+        )
+        TurnTimingLogger.stage(
+            request.raw.traceId,
+            "model_a_service_total",
+            TurnTimingLogger.elapsedMillis(startedAt),
+            "result=${when (result) {
+                is AttributionAgentResult.Draft -> "success"
+                is AttributionAgentResult.Fallback -> result.reason
+            }}",
         )
         return result
     }

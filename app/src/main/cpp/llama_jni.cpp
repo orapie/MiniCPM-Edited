@@ -27,14 +27,24 @@ static std::string join(const std::vector<T> &values, const std::string &delim) 
 // Inference parameters use the iOS demo's context and batch sizes, with
 // Android-specific conversational sampling to discourage short-range loops.
 // Sampling values are tuned through fixed-prompt device evaluation.
-constexpr int   N_THREADS               = 4;
+#ifndef MINICPM_N_THREADS
+#define MINICPM_N_THREADS 4
+#endif
+
+#ifndef MINICPM_BATCH_SIZE
+#define MINICPM_BATCH_SIZE 512
+#endif
+
+constexpr int   N_THREADS               = MINICPM_N_THREADS;
 
 constexpr int   DEFAULT_CONTEXT_SIZE    = 4096;
 constexpr int   OVERFLOW_HEADROOM       = 4;
-constexpr int   BATCH_SIZE              = 2048;
+// The role prompt and the token-budgeted RAG prompt are each below 512 tokens.
+// A 2048-token batch only enlarged the Android compute buffers for this app.
+constexpr int   BATCH_SIZE              = MINICPM_BATCH_SIZE;
 // Keep moderate randomness for natural Chinese conversation. Candidate filters
 // and repetition penalties are configured in new_sampler().
-constexpr float DEFAULT_SAMPLER_TEMP    = 0.7f;
+constexpr float DEFAULT_SAMPLER_TEMP    = 0.5f;
 
 static llama_model                      * g_model;
 static llama_context                    * g_context;
@@ -372,6 +382,33 @@ Java_com_example_minicpm_1v_1demo_LlamaEngine_fullReset(JNIEnv *, jobject) {
     g_sampler = new_sampler(DEFAULT_SAMPLER_TEMP);
 
     LOGi("%s: Fast reset complete - KV cache cleared, context reused, sampler reinitialized", __func__);
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_example_minicpm_1v_1demo_LlamaEngine_rewindToSystemPrompt(JNIEnv *, jobject) {
+    if (!g_context || system_prompt_position <= 0 || current_position < system_prompt_position) {
+        LOGw("%s: No valid system prefix to reuse", __func__);
+        return 1;
+    }
+    if (chat_msgs.empty() || chat_msgs.front().role != ROLE_SYSTEM) {
+        LOGw("%s: Chat history has no system message to preserve", __func__);
+        return 2;
+    }
+
+    if (current_position > system_prompt_position) {
+        llama_memory_seq_rm(
+                llama_get_memory(g_context), 0, system_prompt_position, current_position);
+    }
+    current_position = system_prompt_position;
+    generation_start_position = system_prompt_position;
+    chat_msgs.resize(1);
+    reset_short_term_states();
+    common_sampler_free(g_sampler);
+    g_sampler = new_sampler(DEFAULT_SAMPLER_TEMP);
+
+    LOGi("%s: Reused system KV prefix at position %d", __func__, system_prompt_position);
+    return 0;
 }
 
 extern "C"

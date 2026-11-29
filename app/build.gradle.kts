@@ -119,7 +119,9 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            abiFilters.add("arm64-v8a")
+            // Keep the phone build ARM-only by default. CI/development can opt into
+            // an Android Studio x86_64 emulator with `-PtargetAbi=x86_64`.
+            abiFilters.add(providers.gradleProperty("targetAbi").orNull ?: "arm64-v8a")
         }
 
         externalNativeBuild {
@@ -139,6 +141,12 @@ android {
                 arguments += "-DGGML_LLAMAFILE=ON"
                 arguments += "-DGGML_CPU_KLEIDIAI=ON"
                 arguments += "-DLLAMA_CURL=OFF"
+                providers.gradleProperty("llamaThreads").orNull?.let {
+                    arguments += "-DMINICPM_N_THREADS=$it"
+                }
+                providers.gradleProperty("llamaBatchSize").orNull?.let {
+                    arguments += "-DMINICPM_BATCH_SIZE=$it"
+                }
                 llamaSourceDir?.let {
                     arguments += "-DLLAMA_SRC=${file(it).absolutePath.replace('\\', '/')}"
                 }

@@ -3,6 +3,7 @@ package com.example.minicpm_v_demo.harness.rag
 import android.content.Context
 import com.example.minicpm_v_demo.harness.ContentFingerprint
 import com.example.minicpm_v_demo.harness.HarnessModelFamily
+import com.example.minicpm_v_demo.harness.TurnTimingLogger
 import com.example.minicpm_v_demo.harness.attribution.AttributionAgentRequestCompiler
 import com.example.minicpm_v_demo.harness.attribution.AttributionAgentResult
 import com.example.minicpm_v_demo.harness.attribution.AttributionRewriteTrace
@@ -50,6 +51,7 @@ data class CompiledAndroidPrompt(
     /** Content-free evidence-selection record for this compiled turn. */
     val turnTrace: RagTurnTrace,
     val publicProfileReply: String? = null,
+    val authoritativeReply: String? = null,
 )
 
 /** 按本轮模式编译 Android 推理请求，协调向量候选召回、角色授权筛选与可选的 Agent A 归因。 */
@@ -97,6 +99,7 @@ class AndroidRagOrchestrator(
         followUpTarget: CharacterFollowUpTarget? = null,
         modelFamily: HarnessModelFamily = HarnessModelFamily.MINICPM_TEXT,
         agentBPromptFormat: AgentBPromptFormat = AgentBPromptFormat.TEXT,
+        traceId: String? = null,
     ): CompiledAndroidPrompt {
         requireCurrentBundle()
         if (mode == RagMode.CHARACTER_RAG && databaseBundle != null) {
@@ -146,10 +149,15 @@ class AndroidRagOrchestrator(
                 userInput = userInput,
                 candidateLimit = topK,
                 minScore = GENERAL_RAG_MIN_SCORE,
+                traceId = traceId,
             )
             val results = vectorRetrieval.results
-            val prompt = promptBuilder.build(userInput, results)
-            val rendered = renderer.render(prompt.messages)
+            val prompt = TurnTimingLogger.measure(traceId, "rag_prompt_build") {
+                promptBuilder.build(userInput, results)
+            }
+            val rendered = TurnTimingLogger.measure(traceId, "model_b_prompt_render") {
+                renderer.render(prompt.messages)
+            }
             val stageLogs = finalStageLogs(
                 initial = listOf(
                     RagPromptStageLog.emitted(
@@ -196,45 +204,59 @@ class AndroidRagOrchestrator(
                 candidateLimit = maxOf(topK * 8, 20),
                 minScore = CHARACTER_RAG_MIN_SCORE,
                 maxSourceEnd = maxSourceEnd,
+                traceId = traceId,
             )
-            val characterPrompt = characterCompiler.buildNpcPrompt(
-                npcId = characterId,
-                userInput = userInput,
-                runtimeContext = RuntimeContext(
-                    storyCutoff = storyCutoff,
-                    maxChars = maxCharacterChars,
-                    knowledgeGraphEnabled = knowledgeGraphEnabled,
-                    followUpTarget = followUpTarget,
-                    vectorCandidateScores = vectorRetrieval.results
-                        .filter { it.chunk.metadata["record_kind"] == "reviewed_fact" }
-                        .associate { it.chunk.id to it.score },
-                ),
-            )
-            val references = CharacterReferenceFilter.filter(vectorRetrieval.results, databaseBundle?.validated,
-                characterId, characterPrompt.debug.storyCutoff)
-            val conversationContext = databaseBundle?.let { bundle ->
-                conversationContextCompressor.compress(
-                    session = conversationSession,
-                    currentQuestion = userInput,
-                    maxChars = CONVERSATION_CONTEXT_MAX_CHARS,
-                    identity = ConversationContextIdentity(
-                        datasetId = bundle.manifest.datasetId,
-                        datasetFingerprint = bundle.manifest.datasetFingerprint,
-                        characterId = characterId,
-                        storyCutoff = characterPrompt.debug.storyCutoff,
+            val characterPrompt = TurnTimingLogger.measure(traceId, "character_prompt_compile") {
+                characterCompiler.buildNpcPrompt(
+                    npcId = characterId,
+                    userInput = userInput,
+                    runtimeContext = RuntimeContext(
+                        storyCutoff = storyCutoff,
+                        maxChars = maxCharacterChars,
+                        knowledgeGraphEnabled = knowledgeGraphEnabled,
+                        followUpTarget = followUpTarget,
+                        vectorCandidateScores = vectorRetrieval.results
+                            .filter { it.chunk.metadata["record_kind"] == "reviewed_fact" }
+                            .associate { it.chunk.id to it.score },
                     ),
                 )
-            } ?: CompressedConversationContext.EMPTY
-            val prompt = characterRagPromptBuilder.build(
-                characterMessages = characterPrompt.messages,
-                userInput = userInput,
-                results = references.allowed,
-                characterDebug = characterPrompt.debug,
-                conversationContext = conversationContext,
-                relationshipFacts = characterPrompt.relationshipFacts,
-            )
+            }
+            val references = TurnTimingLogger.measure(traceId, "reference_filter") {
+                CharacterReferenceFilter.filter(
+                    vectorRetrieval.results,
+                    databaseBundle?.validated,
+                    characterId,
+                    characterPrompt.debug.storyCutoff,
+                )
+            }
+            val conversationContext = TurnTimingLogger.measure(traceId, "conversation_context") {
+                databaseBundle?.let { bundle ->
+                    conversationContextCompressor.compress(
+                        session = conversationSession,
+                        currentQuestion = userInput,
+                        maxChars = CONVERSATION_CONTEXT_MAX_CHARS,
+                        identity = ConversationContextIdentity(
+                            datasetId = bundle.manifest.datasetId,
+                            datasetFingerprint = bundle.manifest.datasetFingerprint,
+                            characterId = characterId,
+                            storyCutoff = characterPrompt.debug.storyCutoff,
+                        ),
+                    )
+                } ?: CompressedConversationContext.EMPTY
+            }
+            val prompt = TurnTimingLogger.measure(traceId, "character_rag_prompt_build") {
+                characterRagPromptBuilder.build(
+                    characterMessages = characterPrompt.messages,
+                    userInput = userInput,
+                    results = references.allowed,
+                    characterDebug = characterPrompt.debug,
+                    conversationContext = conversationContext,
+                    relationshipFacts = characterPrompt.relationshipFacts,
+                )
+            }
             val focal = requireNotNull(availableCharacters().firstOrNull { it.npcId == characterId })
             val rawPrompt = RawPromptPackage(
+                traceId = traceId,
                 focalCharacter = FocalCharacterIdentity(focal.npcId, focal.identity.name, focal.identity.aliases),
                 systemPrompt = prompt.messages[0].content,
                 userQuestion = userInput,
@@ -242,13 +264,19 @@ class AndroidRagOrchestrator(
                 references = prompt.references,
                 relationshipContext = prompt.relationshipContext,
             )
-            val externalSkipReason = if (prompt.characterDebug.publicProfileAnswersQuestion) {
-                "public_profile_sufficient"
-            } else null
-            val attribution = rewriteFinalPrompt(rawPrompt, prompt.messages, externalSkipReason, agentBPromptFormat)
+            val externalSkipReason = when {
+                prompt.characterDebug.authoritativeReplyAvailable -> "authoritative_card_reply"
+                prompt.characterDebug.publicProfileAnswersQuestion -> "public_profile_sufficient"
+                else -> null
+            }
+            val attribution = TurnTimingLogger.measure(traceId, "attribution_pipeline") {
+                rewriteFinalPrompt(rawPrompt, prompt.messages, externalSkipReason, agentBPromptFormat)
+            }
             val finalMessages = attribution.messages
             val referenceDecisions = references.rejected + prompt.contextDecisions
-            val rendered = renderer.render(finalMessages)
+            val rendered = TurnTimingLogger.measure(traceId, "model_b_prompt_render") {
+                renderer.render(finalMessages)
+            }
             val externalStage = if (prompt.contextText.isNotBlank()) {
                 RagPromptStageLog.emitted(RagPromptStage.EXTERNAL_CONTEXT_COMPILED,
                     RagPromptSnapshot(systemPrompt = finalMessages[0].content, userPrompt = finalMessages[1].content))
@@ -268,6 +296,7 @@ class AndroidRagOrchestrator(
                 attributionTrace = attribution.trace,
                 stageLogs = stageLogs,
                 publicProfileReply = characterPrompt.publicProfileReply,
+                authoritativeReply = characterPrompt.authoritativeReply,
                 turnTrace = RagTurnTrace.create(
                     mode = mode,
                     userInput = userInput,
@@ -426,6 +455,7 @@ class AndroidRagOrchestrator(
         candidateLimit: Int,
         minScore: Double,
         maxSourceEnd: Long? = null,
+        traceId: String? = null,
     ): AlwaysOnVectorRetrievalResult {
         if (!vectorRetrievalFeatureFlags.alwaysOnVectorRetrieval) {
             return AlwaysOnVectorRetrievalResult(
@@ -433,7 +463,15 @@ class AndroidRagOrchestrator(
                 results = emptyList(),
             )
         }
-        return alwaysOnVectorRetrievalService.searchAlways(userInput, candidateLimit, minScore, maxSourceEnd)
+        val result = alwaysOnVectorRetrievalService.searchAlways(userInput, candidateLimit, minScore, maxSourceEnd)
+        TurnTimingLogger.stage(
+            traceId,
+            "vector_retrieval",
+            result.attempt.elapsedMs,
+            "executed=${result.attempt.executed} candidates=${result.attempt.candidateIds.size} " +
+                "backend=${result.attempt.backend}",
+        )
+        return result
     }
 
     private fun finalStageLogs(

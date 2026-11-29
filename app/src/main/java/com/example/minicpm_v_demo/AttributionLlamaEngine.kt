@@ -2,6 +2,7 @@ package com.example.minicpm_v_demo
 
 import android.content.Context
 import android.util.Log
+import com.example.minicpm_v_demo.harness.TurnTimingLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -59,6 +60,7 @@ class AttributionLlamaEngine private constructor(context: Context) {
         maxOutputTokens: Int,
         grammar: String,
         deadlineNanos: Long,
+        traceId: String? = null,
     ): String = withContext(dispatcher) {
         val requestStartedAt = System.nanoTime()
         val wasLoaded = _loadedModelPath.value == modelFile.absolutePath
@@ -94,11 +96,27 @@ class AttributionLlamaEngine private constructor(context: Context) {
                 if (requestAborted()) throw AttributionDeadlineExceeded()
             }
             val generationMillis = elapsedMillis(generationStartedAt)
+            val totalMillis = elapsedMillis(requestStartedAt)
+            TurnTimingLogger.stage(
+                traceId,
+                "model_a_load",
+                loadMillis,
+                "warm_model=$wasLoaded model=${model.id}",
+            )
+            TurnTimingLogger.stage(traceId, "model_a_system_prefill", systemPrefillMillis)
+            TurnTimingLogger.stage(traceId, "model_a_user_prefill", userPrefillMillis)
+            TurnTimingLogger.stage(
+                traceId,
+                "model_a_generation",
+                generationMillis,
+                "sampled_tokens=$sampledTokens output_chars=${output.length} limit=$maxOutputTokens",
+            )
+            TurnTimingLogger.stage(traceId, "model_a_engine_total", totalMillis)
             Log.i(
                 TAG,
-                "AGENT_A_PERF model=${model.id} warm_model=$wasLoaded load_ms=$loadMillis " +
+                "AGENT_A_PERF trace_id=${traceId ?: "n/a"} model=${model.id} warm_model=$wasLoaded load_ms=$loadMillis " +
                     "system_prefill_ms=$systemPrefillMillis user_prefill_ms=$userPrefillMillis " +
-                    "generation_ms=$generationMillis total_ms=${elapsedMillis(requestStartedAt)} " +
+                    "generation_ms=$generationMillis total_ms=$totalMillis " +
                     "sampled_tokens=$sampledTokens output_chars=${output.length} limit=$maxOutputTokens",
             )
             output

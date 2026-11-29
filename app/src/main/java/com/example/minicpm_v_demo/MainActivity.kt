@@ -23,6 +23,7 @@ import com.google.android.material.textfield.TextInputEditText
 import com.example.minicpm_v_demo.harness.HarnessChatRequest
 import com.example.minicpm_v_demo.harness.HarnessFacade
 import com.example.minicpm_v_demo.harness.HarnessModelFamily
+import com.example.minicpm_v_demo.harness.TurnTimingLogger
 import com.example.minicpm_v_demo.harness.character.CharacterCard
 import com.example.minicpm_v_demo.harness.character.CharacterPromptDebug
 import com.example.minicpm_v_demo.harness.character.CharacterFollowUpResolver
@@ -475,6 +476,7 @@ class MainActivity : AppCompatActivity() {
     /** 提交输入前获取数据包租约，把本轮使用的角色、模型和会话固定到生成任务中，任务结束后释放租约。 */
     private fun handleUserInput() {
         if (databaseRebinding) return
+        val turnStartedAt = System.nanoTime()
         val userMsg = etInput.text.toString().trim()
         if (userMsg.isEmpty()) {
             Toast.makeText(this, R.string.toast_empty_input, Toast.LENGTH_SHORT).show()
@@ -514,6 +516,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         val aiMsgId = messageIdCounter++
+        val traceId = "turn-$aiMsgId-${System.currentTimeMillis()}"
+        TurnTimingLogger.event(
+            traceId,
+            "turn_start",
+            "mode=${binding.mode} model=${binding.modelId} input_chars=${userMsg.length}",
+        )
         val aiMessage = ChatMessage.AiMessage(id = aiMsgId, text = "", isGenerating = true)
         messages.add(aiMessage)
         chatAdapter.setActiveAiMessage(aiMsgId)
@@ -522,13 +530,33 @@ class MainActivity : AppCompatActivity() {
         }
 
         generationJob = lifecycleScope.launch(Dispatchers.Default) {
-            val promptInput = compilePromptForHarness(userMsg, binding)
+            TurnTimingLogger.stage(
+                traceId,
+                "dispatch_queue",
+                TurnTimingLogger.elapsedMillis(turnStartedAt),
+            )
+            val compileStartedAt = System.nanoTime()
+            val promptInput = compilePromptForHarness(userMsg, binding, traceId)
+            TurnTimingLogger.stage(
+                traceId,
+                "prompt_pipeline_total",
+                TurnTimingLogger.elapsedMillis(compileStartedAt),
+                "mode=${promptInput.compiled?.mode ?: RagMode.OFF} sources=${promptInput.compiled?.sources?.size ?: 0}",
+            )
+            val responseStartedAt = System.nanoTime()
             val outcome = if (promptInput.isCharacterRoleplay) {
                 generateBufferedRoleplay(promptInput, userMsg)
             } else {
                 generateStreamingResponse(promptInput, aiMsgId)
             }
+            TurnTimingLogger.stage(
+                traceId,
+                "response_pipeline_total",
+                TurnTimingLogger.elapsedMillis(responseStartedAt),
+                "output_chars=${outcome.visibleText.length}",
+            )
             if (outcome.persistedAssistantText != null && (binding.mode == RagMode.OFF || promptInput.compiled != null)) {
+                val persistenceStartedAt = System.nanoTime()
                 saveCompletedHarnessTurn(
                     userMsg = userMsg,
                     assistantText = outcome.persistedAssistantText,
@@ -536,7 +564,13 @@ class MainActivity : AppCompatActivity() {
                     aiMsgId = aiMsgId,
                     binding = binding,
                 )
+                TurnTimingLogger.stage(
+                    traceId,
+                    "session_persist",
+                    TurnTimingLogger.elapsedMillis(persistenceStartedAt),
+                )
             }
+            val uiCommitStartedAt = System.nanoTime()
             withContext(Dispatchers.Main) {
                 val index = messages.indexOfFirst { it.id == aiMsgId }
                 if (index >= 0) {
@@ -555,8 +589,25 @@ class MainActivity : AppCompatActivity() {
                 enableInput(true)
                 scrollToBottom()
             }
+            TurnTimingLogger.stage(
+                traceId,
+                "ui_final_commit",
+                TurnTimingLogger.elapsedMillis(uiCommitStartedAt),
+            )
         }
-        generationJob?.invokeOnCompletion { lease?.close() }
+        generationJob?.invokeOnCompletion { error ->
+            TurnTimingLogger.stage(
+                traceId,
+                "turn_total",
+                TurnTimingLogger.elapsedMillis(turnStartedAt),
+                "status=${when {
+                    error == null -> "success"
+                    error is CancellationException -> "cancelled"
+                    else -> "failed"
+                }}",
+            )
+            lease?.close()
+        }
     }
 
     /** Rebuild every consumer and clear native context before accepting a new bundle's turn. */
@@ -634,9 +685,17 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 is RawGenerationResult.Completed -> {
-                    val action = coordinator.resolve(attempt, rawResult.rawOutput, identity.name, userMsg,
-                        identity.aliases, fixedResponse = useFixedResponse,
-                        publicProfileReply = promptInput.compiled?.publicProfileReply)
+                    val action = TurnTimingLogger.measure(promptInput.request.traceId, "output_guard") {
+                        coordinator.resolve(
+                            attempt,
+                            rawResult.rawOutput,
+                            identity.name,
+                            userMsg,
+                            identity.aliases,
+                            fixedResponse = useFixedResponse,
+                            publicProfileReply = promptInput.compiled?.publicProfileReply,
+                        )
+                    }
                     observeRoleplayAttempt(promptInput, userMsg, rawResult.rawOutput, attempt, action, "completed")
                     when (action) {
                         is RoleplayGenerationAction.Deliver -> return GenerationOutcome(
@@ -666,12 +725,22 @@ class MainActivity : AppCompatActivity() {
         promptInput: HarnessPromptInput,
         aiMsgId: Long,
     ): GenerationOutcome {
+        val streamingStartedAt = System.nanoTime()
+        var firstVisibleTextLogged = false
         val rawResult = collectRawResponse(
             request = promptInput.request,
             predictLength = promptInput.predictLength,
             fixedResponse = promptInput.fixedResponse,
             useFixedResponse = promptInput.fixedResponse != null,
         ) { currentText ->
+            if (!firstVisibleTextLogged && currentText.isNotEmpty()) {
+                firstVisibleTextLogged = true
+                TurnTimingLogger.stage(
+                    promptInput.request.traceId,
+                    "ui_first_visible_text",
+                    TurnTimingLogger.elapsedMillis(streamingStartedAt),
+                )
+            }
             withContext(Dispatchers.Main) {
                 val index = messages.indexOfFirst { it.id == aiMsgId }
                 if (index >= 0) {
@@ -766,24 +835,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 依据回合绑定选择普通聊天或 RAG 路径，并将编译结果转换为后端请求。 */
-    private fun compilePromptForHarness(userMsg: String, binding: TurnBinding): HarnessPromptInput {
+    private fun compilePromptForHarness(
+        userMsg: String,
+        binding: TurnBinding,
+        traceId: String,
+    ): HarnessPromptInput {
         if (binding.mode == RagMode.OFF) {
-            return HarnessPromptInput(HarnessChatRequest(userPrompt = userMsg), null)
+            return HarnessPromptInput(HarnessChatRequest(userPrompt = userMsg, traceId = traceId), null)
         }
         val orchestrator = binding.orchestrator
-            ?: return HarnessPromptInput(HarnessChatRequest(userPrompt = userMsg), null,
+            ?: return HarnessPromptInput(HarnessChatRequest(userPrompt = userMsg, traceId = traceId), null,
                 fixedResponse = getString(R.string.database_compile_failed))
         val compiled = runCatching {
-            val followUpTarget = CharacterFollowUpResolver.resolve(
-                session = binding.session,
-                userInput = userMsg,
-                characterId = binding.characterId,
-                storyCutoff = binding.storyCutoff,
-                knownCharacterNames = orchestrator.availableCharacters().flatMap { character ->
-                    listOf(character.identity.name) + character.identity.aliases
-                },
-                datasetIdentity = requireNotNull(binding.identity),
-            )
+            val followUpTarget = TurnTimingLogger.measure(traceId, "follow_up_resolution") {
+                CharacterFollowUpResolver.resolve(
+                    session = binding.session,
+                    userInput = userMsg,
+                    characterId = binding.characterId,
+                    storyCutoff = binding.storyCutoff,
+                    knownCharacterNames = orchestrator.availableCharacters().flatMap { character ->
+                        listOf(character.identity.name) + character.identity.aliases
+                    },
+                    datasetIdentity = requireNotNull(binding.identity),
+                )
+            }
             val compiled = orchestrator.compile(
                 userInput = userMsg,
                 mode = binding.mode,
@@ -799,6 +874,7 @@ class MainActivity : AppCompatActivity() {
                 modelFamily = binding.modelFamily,
                 agentBPromptFormat = if (isDebuggableBuild()) AttributionFeatureFlags(applicationContext).agentBPromptFormat
                     else AgentBPromptFormat.TEXT,
+                traceId = traceId,
             )
             val characterDebug = compiled.characterDebug as? CharacterPromptDebug
             Log.d(
@@ -856,7 +932,7 @@ class MainActivity : AppCompatActivity() {
             compiled
         }.getOrElse { error ->
             Log.e(TAG, "Database prompt compilation failed", error)
-            return HarnessPromptInput(HarnessChatRequest(userPrompt = userMsg), null,
+            return HarnessPromptInput(HarnessChatRequest(userPrompt = userMsg, traceId = traceId), null,
                 fixedResponse = getString(R.string.database_compile_failed))
         }
         val roleplayIdentity = if (compiled.mode == RagMode.CHARACTER_RAG) {
@@ -898,7 +974,7 @@ class MainActivity : AppCompatActivity() {
         val fixedResponse = when (answerabilityDecision) {
             is RoleplayAnswerabilityDecision.BlockFutureFact -> answerabilityDecision.visibleResponse
             is RoleplayAnswerabilityDecision.BlockUnknownFact -> answerabilityDecision.visibleResponse
-            RoleplayAnswerabilityDecision.Allow -> null
+            RoleplayAnswerabilityDecision.Allow -> compiled.authoritativeReply
         }
         if (compiled.mode == RagMode.CHARACTER_RAG) {
             Log.i(TAG, "RAG_GATE querySha=${compiled.turnTrace.queryFingerprint} " +
@@ -912,6 +988,7 @@ class MainActivity : AppCompatActivity() {
                 systemPrompt = compiled.rendered.splitPrompt.systemPrompt,
                 userPrompt = compiled.rendered.splitPrompt.userPrompt,
                 observationId = roleplayObservationContext?.observationId,
+                traceId = traceId,
             ),
             compiled = compiled,
             roleplayObservationContext = roleplayObservationContext,

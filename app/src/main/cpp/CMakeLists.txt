@@ -2,6 +2,9 @@ cmake_minimum_required(VERSION 3.22.1)
 
 project("minicpm_v_demo" VERSION 1.0.0 LANGUAGES C CXX)
 
+set(MINICPM_N_THREADS 4 CACHE STRING "llama.cpp inference thread count")
+set(MINICPM_BATCH_SIZE 512 CACHE STRING "llama.cpp logical and physical batch size")
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED true)
 
@@ -75,11 +78,15 @@ add_library(minicpm_attribution SHARED
         attribution_llama_jni.cpp)
 
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
+        MINICPM_N_THREADS=${MINICPM_N_THREADS}
+        MINICPM_BATCH_SIZE=${MINICPM_BATCH_SIZE}
         GGML_SYSTEM_ARCH=${GGML_SYSTEM_ARCH}
         GGML_CPU_KLEIDIAI=$<BOOL:${GGML_CPU_KLEIDIAI}>
         GGML_OPENMP=$<BOOL:${GGML_OPENMP}>
 )
 target_compile_definitions(minicpm_attribution PRIVATE
+        MINICPM_N_THREADS=${MINICPM_N_THREADS}
+        MINICPM_BATCH_SIZE=${MINICPM_BATCH_SIZE}
         GGML_SYSTEM_ARCH=${GGML_SYSTEM_ARCH}
         GGML_CPU_KLEIDIAI=$<BOOL:${GGML_CPU_KLEIDIAI}>
         GGML_OPENMP=$<BOOL:${GGML_OPENMP}>

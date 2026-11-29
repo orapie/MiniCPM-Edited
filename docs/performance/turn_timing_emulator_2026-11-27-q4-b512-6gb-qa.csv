@@ -1,0 +1,16 @@
+"case_id","question","answer","turn_total_ms","system_prefill_ms","user_prefill_ms","generation_ms","system_cache_hit","sources","system_tokens","user_tokens","sampled_tokens","output_chars","decode_tps","created_at","source_count","source_paths"
+"q01_identity","你是谁？","我是罗辑。","72321","39329","14440","915","false","2","344","117","4","5","4.372","1795784280732","2","database/knowledge_base_v2/character_knowledge_v2.sqlite3 | database/knowledge_base_v2/character_knowledge_v2.sqlite3"
+"q02_profession","你以前在大学教什么？","社会学。","63324","46300","16252","573","false","2","387","126","2","4","3.49","1795784344170","2","database/knowledge_base_v2/character_knowledge_v2.sqlite3 | database/knowledge_base_v2/character_knowledge_v2.sqlite3"
+"q03_relationship_zhuang","庄颜对你意味着什么？","庄颜对我意味着一种清澈与希望。","56116","39422","14562","1971","false","2","344","118","9","15","4.566","1795784400355","2","database/knowledge_base_v2/character_knowledge_v2.sqlite3 | database/knowledge_base_v2/character_knowledge_v2.sqlite3"
+"q04_axioms","叶文洁提出的宇宙社会学公理是什么？","叶文洁提出的宇宙社会学公理是：
+1. 生存是文明的第一需要；
+2. 文明不断增长和扩张，但宇宙中的物质总量保持不变。","22993","0","15987","6788","true","2","344","130","35","58","5.156","1795784423524","2","database/knowledge_base_v2/character_knowledge_v2.sqlite3 | database/knowledge_base_v2/character_knowledge_v2.sqlite3"
+"q05_walldfacer","你为什么会成为面壁者？","我知道那种感觉。
+“我当时完全崩溃了，冲出会场，冲到外面的广场上大叫：我是面壁者弗雷德里克·泰勒！","22437","0","15779","6475","true","2","344","127","32","51","4.942","1795784446116","2","database/knowledge_base_v2/character_knowledge_v2.sqlite3 | database/knowledge_base_v2/character_knowledge_v2.sqlite3"
+"q06_relationship_shi","史强是一个怎样的人？","根据检索资料，史强是一个冷静观察者，喜欢在废墟中寻找生机，但同时也关注地下城的生态危机。他的房子很宽敞舒适，住在大树顶部，有健身房和室内花园。","23160","0","15647","7354","true","3","344","125","39","71","5.303","1795784469491","3","database/knowledge_base_v2/character_knowledge_v2.sqlite3 | database/knowledge_base_v2/character_knowledge_v2.sqlite3 | database/knowledge_base_v2/character_knowledge_v2.sqlite3"
+"q07_dark_forest","你对黑暗森林法则怎么看？","黑暗森林法则的核心是：宇宙中每个文明都是潜在威胁，生存本身就是对其他文明的威胁。罗辑把这个概念比喻成“黑暗森林”，就像森林里的猎人必须小心，因为每个隐藏的猎人都可能成为新的目标。
+
+从我的视角看，这其实是一种强调谨慎和避免冲突的哲学。它提醒我们，不要轻易暴露自己的意图或位置，就像在黑暗中行走的猎人一样。","33107","0","16763","16137","true","2","344","133","84","152","5.205","1795784502650","2","database/knowledge_base_v2/character_knowledge_v2.sqlite3 | database/knowledge_base_v2/character_knowledge_v2.sqlite3"
+"q08_unknown","你知道我的手机密码吗？","我理解你说的意思。","15110","0","13852","1064","true","2","344","109","5","9","4.699","1795784517891","2","database/knowledge_base_v2/character_knowledge_v2.sqlite3 | database/knowledge_base_v2/character_knowledge_v2.sqlite3"
+"q09_hypothetical","如果庄颜离开你，你会怎么做？","如果庄颜离开我，我会继续相信这个世界——因为她的存在让我觉得这个信念是真实的。即使她离开了，我依然会守护这份信任，因为它是我一直珍视的。","21708","0","15120","6355","true","3","344","121","35","68","5.507","1795784539648","3","database/knowledge_base_v2/character_knowledge_v2.sqlite3 | database/knowledge_base_v2/character_knowledge_v2.sqlite3 | database/knowledge_base_v2/character_knowledge_v2.sqlite3"
+"q10_concise_goal","用一句话说明你现在最重要的目标。","我现在的目标是维持冬眠的稳定。","15589","0","13687","1724","true","2","344","112","9","15","5.22","1795784555439","2","database/knowledge_base_v2/character_knowledge_v2.sqlite3 | database/knowledge_base_v2/character_knowledge_v2.sqlite3"

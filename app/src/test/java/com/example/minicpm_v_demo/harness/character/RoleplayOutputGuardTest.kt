@@ -78,6 +78,27 @@ class RoleplayOutputGuardTest {
     }
 
     @Test
+    fun retrievalMetaLanguageAndPlayerLabelsRequestRepair() {
+        for (answer in listOf(
+            "根据检索资料，史强曾经是刑警。",
+            "玩家问到了一个角色的经历。",
+        )) {
+            val retry = RoleplayOutputGuard.evaluate(answer, "罗辑", "史强是怎样的人？")
+                as RoleplayOutputDecision.RetryWithRepair
+            assertTrue(retry.ruleIds.contains("meta_prompt_reference") ||
+                retry.ruleIds.contains("internal_field_label"))
+        }
+    }
+
+    @Test
+    fun selfNameWithThirdPersonVerbRequestsRepair() {
+        assertEquals(
+            RoleplayOutputDecision.RetryWithRepair(listOf("self_third_person_narration")),
+            RoleplayOutputGuard.evaluate("罗辑把她视为最重要的人。", "罗辑", "庄颜对你意味着什么？"),
+        )
+    }
+
+    @Test
     fun normalFirstPersonIdentityAnswerIsAccepted() {
         val decision = RoleplayOutputGuard.evaluate(
             rawOutput = "我是陆江仙，族中人都这样叫我。",

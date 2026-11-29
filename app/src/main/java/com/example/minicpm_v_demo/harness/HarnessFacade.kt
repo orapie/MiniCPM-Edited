@@ -76,8 +76,9 @@ class HarnessFacade private constructor(
 
     fun sendUserPrompt(
         message: String,
-        predictLength: Int = LlamaEngine.DEFAULT_PREDICT_LENGTH
-    ): Flow<String> = backend.sendUserPrompt(message, predictLength)
+        predictLength: Int = LlamaEngine.DEFAULT_PREDICT_LENGTH,
+        traceId: String? = null,
+    ): Flow<String> = backend.sendUserPrompt(message, predictLength, traceId)
 
     fun sendChatPrompt(
         request: HarnessChatRequest,

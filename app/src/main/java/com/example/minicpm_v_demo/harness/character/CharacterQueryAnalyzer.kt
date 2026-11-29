@@ -39,7 +39,8 @@ class CharacterQueryAnalyzer {
             explanationCodes += "origin_signal"
         }
 
-        val currentGoalQuestion = currentGoalSignals.any { it in userInput } ||
+        val selfGoalQuestion = ("你" in userInput || "您" in userInput) && "目标" in userInput
+        val currentGoalQuestion = currentGoalSignals.any { it in userInput } || selfGoalQuestion ||
             ("现在" in userInput && currentMovementSignals.any { it in userInput })
         if (currentGoalQuestion) {
             intents += CharacterQueryIntent.STATE_GOAL
@@ -83,7 +84,7 @@ class CharacterQueryAnalyzer {
             surfaces += CharacterKnowledgeSurface.PROFILE
             explanationCodes += "value_signal"
         }
-        if (traitSignals.any { it in userInput }) {
+        if (traitSignals.any { it in userInput } && !hasNamedTarget) {
             intents += CharacterQueryIntent.TRAITS
             surfaces += CharacterKnowledgeSurface.PROFILE
             explanationCodes += "trait_signal"
@@ -91,7 +92,8 @@ class CharacterQueryAnalyzer {
 
         val definitionQuestion = definitionSignals.any { it in userInput } && !isIdentity
         val relationshipQuestion = (!definitionQuestion || (hasNamedTarget && "关系" in userInput)) &&
-            (relationshipSignals.any { it in userInput } || (hasNamedTarget && attitudeSignals.any { it in userInput }))
+            (relationshipSignals.any { it in userInput } ||
+                (hasNamedTarget && (attitudeSignals + relationshipMeaningSignals + traitSignals).any { it in userInput }))
         if (relationshipQuestion) {
             intents += CharacterQueryIntent.RELATIONSHIP
             surfaces += CharacterKnowledgeSurface.RELATIONSHIP
@@ -171,10 +173,13 @@ class CharacterQueryAnalyzer {
         private val traitSignals = listOf("性格", "怎样的人", "习惯", "害怕", "讨厌", "喜欢")
         private val stateSceneSignals = listOf("此刻", "在哪里", "何处", "位置", "身在", "场景")
         private val stateQuestSignals = listOf("正在做什么", "在做什么", "任务", "进展", "状态")
-        private val currentGoalSignals = listOf("接下来", "下一步", "当前目标", "准备", "要做", "想做")
+        private val currentGoalSignals = listOf(
+            "接下来", "下一步", "当前目标", "现在的目标", "目前目标", "最重要的目标", "准备", "要做", "想做",
+        )
         private val currentMovementSignals = listOf("想去", "要去", "准备去")
         private val possessionSignals = listOf("手里", "手中", "随身", "携带", "带着", "带了", "拿着", "持有", "持着")
         private val relationshipSignals = listOf("关系", "怎么看", "如何看", "态度")
+        private val relationshipMeaningSignals = listOf("意味着", "意义", "怎样的人", "什么样的人")
         private val attitudeSignals = listOf("看法", "想法", "评价", "信任", "讨厌", "喜欢", "恨", "怕")
         private val definitionSignals = listOf(
             "是什么", "究竟是什么", "到底是什么", "是谁", "何人", "何物",

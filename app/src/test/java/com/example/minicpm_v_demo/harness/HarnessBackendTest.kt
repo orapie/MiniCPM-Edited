@@ -20,6 +20,7 @@ class HarnessBackendTest {
             HarnessChatRequest(
                 systemPrompt = "system-policy",
                 userPrompt = "user-question",
+                traceId = "turn-test-1",
             ),
             predictLength = 128,
         ).toList()
@@ -28,6 +29,7 @@ class HarnessBackendTest {
             listOf("clear", "system:system-policy", "user:user-question:128"),
             backend.calls,
         )
+        assertEquals("turn-test-1", backend.lastTraceId)
         assertEquals(listOf("answer"), output)
     }
 
@@ -51,6 +53,9 @@ class HarnessBackendTest {
         assertThrows(IllegalArgumentException::class.java) {
             HarnessChatRequest(userPrompt = "question", systemPrompt = " ")
         }
+        assertThrows(IllegalArgumentException::class.java) {
+            HarnessChatRequest(userPrompt = "question", traceId = " ")
+        }
     }
 
     @Test
@@ -68,6 +73,7 @@ class HarnessBackendTest {
     private class RecordingBackend : HarnessBackend {
         override val state: StateFlow<LlamaState> = MutableStateFlow(LlamaState.ModelReady)
         val calls = mutableListOf<String>()
+        var lastTraceId: String? = null
 
         override suspend fun loadModel(modelPath: String) = Unit
         override suspend fun unloadModel() = Unit
@@ -79,7 +85,8 @@ class HarnessBackendTest {
             calls += "clear"
         }
 
-        override fun sendUserPrompt(message: String, predictLength: Int): Flow<String> = flow {
+        override fun sendUserPrompt(message: String, predictLength: Int, traceId: String?): Flow<String> = flow {
+            lastTraceId = traceId
             calls += "user:$message:$predictLength"
             emit("answer")
         }

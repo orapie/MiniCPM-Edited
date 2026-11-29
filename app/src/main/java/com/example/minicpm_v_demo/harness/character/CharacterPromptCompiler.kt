@@ -220,6 +220,14 @@ class CharacterPromptCompiler(
         val optionalItems = mutableListOf<PromptCandidate>()
         val graphPreDropped = mutableListOf<DroppedPromptItem>()
         val completePublicFact = completePublicProfileFact(npc, userInput, publicFacts)
+        val authoritativeReply = AuthoritativeRoleplayReply.resolve(
+            characterName = npc.identity.name,
+            userInput = userInput,
+            analysis = queryPlan.analysis,
+            dynamicState = dynamicState,
+            relationships = npc.relationships,
+            reviewedProfileReply = completePublicFact?.statement,
+        )
         var profileChars = 0
         val profileCandidates = if (queryPlan.retrieveProfile) {
             profileCandidates(npc, userInput, queryPlan.profileLimit, queryPlan.analysis, followUpTarget)
@@ -548,6 +556,7 @@ class CharacterPromptCompiler(
                 },
                 profileInjectedChars = mandatory.getValue("public_profile_facts").length,
                 publicProfileAnswersQuestion = completePublicFact != null,
+                authoritativeReplyAvailable = authoritativeReply != null,
                 stateRoute = stateRoute,
                 stateCandidateCount = stateCandidates.size,
                 stateCandidateIds = stateCandidates.map { it.id },
@@ -581,7 +590,17 @@ class CharacterPromptCompiler(
                 ),
             ),
             stageLogs = stageLogs,
-            publicProfileReply = completePublicFact?.statement?.takeIf { it.startsWith("我") },
+            publicProfileReply = completePublicFact?.statement?.let {
+                AuthoritativeRoleplayReply.resolve(
+                    characterName = npc.identity.name,
+                    userInput = userInput,
+                    analysis = queryPlan.analysis,
+                    dynamicState = dynamicState,
+                    relationships = npc.relationships,
+                    reviewedProfileReply = it,
+                )
+            },
+            authoritativeReply = authoritativeReply,
             relationshipFacts = if (databaseBundle != null && completePublicFact == null) relationships else emptyList(),
         )
     }
@@ -717,26 +736,37 @@ class CharacterPromptCompiler(
     private fun isDirectSelfProfileQuestion(npc: CharacterCard, userInput: String): Boolean {
         if (npc.publicProfile.isEmpty() || "{{public_profile_facts}}" !in template) return false
         val question = userInput.trim().replace(Regex("^请问[，,\\s]*"), "")
-        if (!question.startsWith("你") && !question.startsWith("您")) return false
         if (OtherSubjectQuestion.containsMatchIn(question)) return false
-        return availableCharacters().none { card ->
+        val namesAnotherCharacter = availableCharacters().any { card ->
             card.npcId != npc.npcId && (listOf(card.identity.name) + card.identity.aliases)
                 .any { it.length >= 2 && it in question }
         }
+        if (namesAnotherCharacter) return false
+        if (question.startsWith("你") || question.startsWith("您")) return true
+
+        // Roleplay turns often omit “你” because the active character is
+        // already obvious. Only accept that shorthand for an exact reviewed
+        // cue; arbitrary subject-less questions still use the normal RAG path.
+        val core = publicProfileQuestionCore(question)
+        return npc.publicProfile.values.flatten().any { cue -> cue == core }
     }
 
     private fun completePublicProfileFact(npc: CharacterCard, userInput: String, facts: List<ProfileRecord>): ProfileRecord? {
         if (facts.isEmpty()) return null
         // A substring is enough to select a fact, but only a complete match
         // can replace external context. A follow-up clause needs the normal RAG path.
-        val question = userInput.trim().trimEnd('？', '?')
-            .replaceFirst(PublicProfileQuestionPrefix, "")
-        val core = question.replace(PublicProfileQuestionSuffix, "")
+        val core = publicProfileQuestionCore(userInput)
         return facts.singleOrNull { fact ->
             val path = fact.sourcePath ?: return@singleOrNull false
-            npc.publicProfile[path].orEmpty().any { cue -> cue == question || cue == core }
+            npc.publicProfile[path].orEmpty().any { cue -> cue == core }
         }
     }
+
+    private fun publicProfileQuestionCore(userInput: String): String = userInput.trim()
+        .trimEnd('？', '?', '。', '！', '!')
+        .replaceFirst(PublicProfileInstructionPrefix, "")
+        .replaceFirst(PublicProfileQuestionPrefix, "")
+        .replace(PublicProfileQuestionSuffix, "")
 
     private fun compileCorePersonality(npc: CharacterCard): String {
         return npc.identity.speechStyle.asSequence()
@@ -1052,6 +1082,7 @@ class CharacterPromptCompiler(
             "^(?:你|您)(?:知道|听说|听过|了解|能告诉我|觉得|认为|和|跟|与|(?:的)?(?:朋友|家人|父亲|母亲|同学|同事|老师|搭档|孩子|亲人|伴侣))|[他她](?:们|的|以前|曾)",
         )
         private val PublicProfileQuestionPrefix = Regex("^(?:请问[，,\\s]*)?(?:你|您)(?:以前|过去|曾经|从前|之前)?的?(?:主要)?")
+        private val PublicProfileInstructionPrefix = Regex("^(?:请)?(?:用一句话)?(?:简要)?(?:说明|回答)[，,\\s]*")
         private val PublicProfileQuestionSuffix = Regex("(?:是什么|吗|呢)$")
         private val CardRelationshipEvidenceRef = Regex("^(.+):L([1-9][0-9]*)(?:-L?([1-9][0-9]*))?$")
 

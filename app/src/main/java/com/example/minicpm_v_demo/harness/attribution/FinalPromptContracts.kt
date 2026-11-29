@@ -14,6 +14,8 @@ import java.io.File
 /** Immutable, authorized input to the optional prompt-attribution agent. */
 data class RawPromptPackage(
     val schemaVersion: Int = SCHEMA_VERSION,
+    /** Diagnostics-only turn identifier; deliberately excluded from [fingerprint]. */
+    val traceId: String? = null,
     val focalCharacter: FocalCharacterIdentity,
     val systemPrompt: String,
     val userQuestion: String,
@@ -23,6 +25,7 @@ data class RawPromptPackage(
 ) {
     init {
         require(schemaVersion == SCHEMA_VERSION) { "unsupported_raw_prompt_schema" }
+        require(traceId == null || traceId.isNotBlank()) { "trace_id_must_be_non_blank" }
         require(systemPrompt.isNotBlank()) { "raw_system_prompt_required" }
         require(userQuestion.isNotBlank()) { "raw_user_question_required" }
         require(references.map { it.id }.distinct().size == references.size) { "duplicate_reference_id" }

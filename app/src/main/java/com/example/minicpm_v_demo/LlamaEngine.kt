@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
 import com.example.minicpm_v_demo.harness.HarnessModelRegistry
+import com.example.minicpm_v_demo.harness.SystemPromptPreparation
+import com.example.minicpm_v_demo.harness.TurnTimingLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -326,6 +328,9 @@ class LlamaEngine private constructor(
     @Volatile
     private var _readyForSystemPrompt = false
 
+    /** Accessed only on llamaDispatcher, except lifecycle invalidation before teardown. */
+    private var cachedSystemPrompt: String? = null
+
     private external fun init(nativeLibDir: String)
     private external fun load(modelPath: String): Int
     // Controls whether a text model's chat template enters its reasoning
@@ -340,6 +345,7 @@ class LlamaEngine private constructor(
     private external fun processUserPrompt(userPrompt: String, predictLength: Int): Int
     private external fun generateNextToken(): String?
     private external fun fullReset()
+    private external fun rewindToSystemPrompt(): Int
     private external fun nativeCancelGeneration()
     private external fun unload()
     private external fun shutdown()
@@ -380,6 +386,7 @@ class LlamaEngine private constructor(
 
                 Log.i(TAG, "Loading model... \n$pathToModel")
                 _readyForSystemPrompt = false
+                cachedSystemPrompt = null
                 _state.value = LlamaState.LoadingModel
                 load(pathToModel).let {
                     if (it != 0) throw RuntimeException("Failed to load model (code: $it)")
@@ -406,31 +413,73 @@ class LlamaEngine private constructor(
     /** 在原生上下文允许写入系统消息时预填充系统提示，并将引擎恢复到可继续接收输入的状态。 */
     suspend fun setSystemPrompt(prompt: String) =
         withContext(llamaDispatcher) {
+            processSystemPromptLocked(prompt)
+        }
+
+    /** Reuses an exact system-prefix KV cache, otherwise performs the safe full reset/prefill path. */
+    suspend fun prepareSystemPrompt(prompt: String): SystemPromptPreparation =
+        withContext(llamaDispatcher) {
             require(prompt.isNotBlank()) { "Cannot process empty system prompt!" }
-            check(_readyForSystemPrompt) { "System prompt must be set RIGHT AFTER model loaded!" }
             check(_state.value is LlamaState.ModelReady) {
-                "Cannot process system prompt in ${_state.value.javaClass.simpleName}!"
+                "Cannot prepare system prompt in ${_state.value.javaClass.simpleName}!"
             }
 
-            val startedAt = System.nanoTime()
-            Log.i(TAG, "Sending system prompt...")
-            _readyForSystemPrompt = false
-            _state.value = LlamaState.ProcessingSystemPrompt
-            processSystemPrompt(prompt).let { result ->
-                if (result != 0) {
-                    RuntimeException("Failed to process system prompt: $result").also {
-                        _state.value = LlamaState.Error(it)
-                        throw it
-                    }
+            if (cachedSystemPrompt == prompt && !_readyForSystemPrompt) {
+                val rewindStartedAt = System.nanoTime()
+                val result = rewindToSystemPrompt()
+                val rewindMillis = elapsedMillis(rewindStartedAt)
+                if (result == 0) {
+                    Log.i(TAG, "System prompt KV cache hit; rewound to cached prefix in ${rewindMillis}ms")
+                    return@withContext SystemPromptPreparation(
+                        cacheHit = true,
+                        resetMillis = rewindMillis,
+                        prefillMillis = 0,
+                    )
+                }
+                Log.w(TAG, "System prompt KV rewind failed ($result); rebuilding prefix")
+            }
+
+            val resetStartedAt = System.nanoTime()
+            fullReset()
+            val resetMillis = elapsedMillis(resetStartedAt)
+            cachedSystemPrompt = null
+            _readyForSystemPrompt = true
+            val prefillStartedAt = System.nanoTime()
+            processSystemPromptLocked(prompt)
+            SystemPromptPreparation(
+                cacheHit = false,
+                resetMillis = resetMillis,
+                prefillMillis = elapsedMillis(prefillStartedAt),
+            )
+        }
+
+    private fun processSystemPromptLocked(prompt: String) {
+        require(prompt.isNotBlank()) { "Cannot process empty system prompt!" }
+        check(_readyForSystemPrompt) { "System prompt must be set RIGHT AFTER model loaded/reset!" }
+        check(_state.value is LlamaState.ModelReady) {
+            "Cannot process system prompt in ${_state.value.javaClass.simpleName}!"
+        }
+
+        val startedAt = System.nanoTime()
+        Log.i(TAG, "Sending system prompt...")
+        _readyForSystemPrompt = false
+        _state.value = LlamaState.ProcessingSystemPrompt
+        processSystemPrompt(prompt).let { result ->
+            if (result != 0) {
+                cachedSystemPrompt = null
+                RuntimeException("Failed to process system prompt: $result").also {
+                    _state.value = LlamaState.Error(it)
+                    throw it
                 }
             }
-            Log.i(
-                TAG,
-                "System prompt processed! elapsed_ms=${elapsedMillis(startedAt)}; " +
-                    "awaiting user prompt...",
-            )
-            _state.value = LlamaState.ModelReady
         }
+        cachedSystemPrompt = prompt
+        Log.i(
+            TAG,
+            "System prompt processed! elapsed_ms=${elapsedMillis(startedAt)}; awaiting user prompt...",
+        )
+        _state.value = LlamaState.ModelReady
+    }
 
     /**
      * Returns the exact token count for the loaded model tokenizer. This is a
@@ -454,6 +503,7 @@ class LlamaEngine private constructor(
                 "Cannot clear context in ${_state.value.javaClass.simpleName}"
             }
             fullReset()
+            cachedSystemPrompt = null
             _readyForSystemPrompt = true
             Log.i(TAG, "Context reset - KV cache cleared and allocation reused for the next conversation")
         }
@@ -461,7 +511,8 @@ class LlamaEngine private constructor(
     /** 在推理调度器上预填充用户输入，再按生成顺序发出非空文本片段。完成、取消或失败时恢复模型就绪状态。 */
     fun sendUserPrompt(
         message: String,
-        predictLength: Int = DEFAULT_PREDICT_LENGTH
+        predictLength: Int = DEFAULT_PREDICT_LENGTH,
+        traceId: String? = null,
     ): Flow<String> = flow {
         require(message.isNotEmpty()) { "User prompt must not be empty!" }
         check(_state.value is LlamaState.ModelReady) {
@@ -474,7 +525,7 @@ class LlamaEngine private constructor(
             var firstTokenLogged = false
             var sampledTokens = 0
             var outputChars = 0
-            Log.i(TAG, "Sending user prompt...")
+            Log.i(TAG, "Sending user prompt... trace_id=${traceId ?: "n/a"}")
             _readyForSystemPrompt = false
             _state.value = LlamaState.ProcessingUserPrompt
 
@@ -487,6 +538,12 @@ class LlamaEngine private constructor(
             }
 
             val prefillMillis = elapsedMillis(startedAt)
+            TurnTimingLogger.stage(
+                traceId,
+                "model_b_user_prefill",
+                prefillMillis,
+                "predict_limit=$predictLength input_chars=${message.length}",
+            )
             Log.i(
                 TAG,
                 "User prompt processed. prefill_ms=$prefillMillis; " +
@@ -501,7 +558,9 @@ class LlamaEngine private constructor(
                         outputChars += utf8token.length
                         if (!firstTokenLogged) {
                             firstTokenLogged = true
-                            Log.i(TAG, "First assistant token received. ttft_ms=${elapsedMillis(startedAt)}")
+                            val ttftMillis = elapsedMillis(startedAt)
+                            Log.i(TAG, "First assistant token received. ttft_ms=$ttftMillis trace_id=${traceId ?: "n/a"}")
+                            TurnTimingLogger.stage(traceId, "model_b_ttft", ttftMillis)
                         }
                         emit(utf8token)
                     }
@@ -518,15 +577,26 @@ class LlamaEngine private constructor(
             } else {
                 0.0
             }
+            val totalMillis = elapsedMillis(startedAt)
+            TurnTimingLogger.stage(
+                traceId,
+                "model_b_generation",
+                generationMillis,
+                "sampled_tokens=$sampledTokens output_chars=$outputChars " +
+                    "decode_tokens_per_second=$tokensPerSecond cancelled=$_cancelGeneration",
+            )
+            TurnTimingLogger.stage(traceId, "model_b_total", totalMillis)
             Log.i(
                 TAG,
                 "GENERATION_PERF predict_limit=$predictLength prefill_ms=$prefillMillis " +
-                    "generation_ms=$generationMillis total_ms=${elapsedMillis(startedAt)} " +
+                    "generation_ms=$generationMillis total_ms=$totalMillis " +
                     "sampled_tokens=$sampledTokens output_chars=$outputChars " +
-                    "decode_tokens_per_second=$tokensPerSecond cancelled=$_cancelGeneration",
+                    "decode_tokens_per_second=$tokensPerSecond cancelled=$_cancelGeneration " +
+                    "trace_id=${traceId ?: "n/a"}",
             )
             _state.value = LlamaState.ModelReady
         } catch (e: CancellationException) {
+            TurnTimingLogger.event(traceId, "model_b_cancelled")
             Log.i(TAG, "Assistant generation's flow collection cancelled.")
             _state.value = LlamaState.ModelReady
             throw e
@@ -551,6 +621,7 @@ class LlamaEngine private constructor(
         if (_state.value is LlamaState.ModelReady) {
             Log.i(TAG, "Unloading model...")
             _readyForSystemPrompt = false
+            cachedSystemPrompt = null
             _state.value = LlamaState.UnloadingModel
             unload()
             _state.value = LlamaState.Initialized
@@ -560,6 +631,7 @@ class LlamaEngine private constructor(
 
     fun resetToInitialized() {
         _readyForSystemPrompt = false
+        cachedSystemPrompt = null
         _cancelGeneration = false
         _state.value = LlamaState.Initialized
     }
@@ -571,6 +643,7 @@ class LlamaEngine private constructor(
                 is LlamaState.ModelReady -> {
                     Log.i(TAG, "Unloading model and free resources...")
                     _readyForSystemPrompt = false
+                    cachedSystemPrompt = null
                     _state.value = LlamaState.UnloadingModel
                     unload()
                     _state.value = LlamaState.Initialized
@@ -589,6 +662,7 @@ class LlamaEngine private constructor(
         _cancelGeneration = true
         runBlocking(llamaDispatcher) {
             _readyForSystemPrompt = false
+            cachedSystemPrompt = null
             when (_state.value) {
                 is LlamaState.Uninitialized -> {}
                 is LlamaState.Initialized -> shutdown()

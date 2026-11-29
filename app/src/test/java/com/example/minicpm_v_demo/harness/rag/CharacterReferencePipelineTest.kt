@@ -78,6 +78,35 @@ class CharacterReferencePipelineTest {
         assertEquals(prompt.sources.size, prompt.contextDecisions.count { it.decision != "dropped" })
     }
 
+    @Test fun finalReferencesRespectCountAndTokenBudgets() {
+        val debug = CharacterPromptDebug("npc", "evt-001", 900, 0, 0, false, emptyList(), emptyList(), emptyList())
+        val messages = listOf(HarnessChatMessage("system", "角色规则"), HarnessChatMessage("user", "问题"))
+        val results = (1..10).map { index ->
+            SearchResult(
+                RagChunk(
+                    "fact-$index",
+                    "这是第${index}条与问题相关的完整证据，包含可核对的信息。",
+                    "database/test",
+                    index,
+                    index,
+                    mapOf("claim_id" to "fact-$index"),
+                ),
+                1.0 - index * 0.01,
+            )
+        }
+        val prompt = CharacterRagPromptBuilder(
+            maxContextChars = 500,
+            maxContextTokens = 80,
+            maxReferences = 4,
+        ).build(messages, "问题", results, debug)
+
+        assertTrue(prompt.references.size <= 4)
+        assertTrue(com.example.minicpm_v_demo.harness.context.ContextController
+            .estimateTokens(prompt.contextText) <= 80)
+        assertTrue(prompt.contextDecisions.any { it.reason == "reference_limit" ||
+            it.reason == "context_token_budget_exhausted" })
+    }
+
     @Test fun questionExcerptKeepsFollowingAnswerAndAttributionWithinBudget() {
         val debug = CharacterPromptDebug("npc", "evt-001", 900, 0, 0, false, emptyList(), emptyList(), emptyList())
         val messages = listOf(HarnessChatMessage("system", "角色规则"), HarnessChatMessage("user", "问题"))

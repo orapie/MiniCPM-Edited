@@ -124,6 +124,25 @@ class CharacterPromptCompilerTest {
     }
 
     @Test
+    fun reviewedFactsRelationshipsAndCurrentGoalsExposeAuthoritativeReplies() {
+        val compiler = compiler()
+        val context = RuntimeContext(storyCutoff = "evt-125")
+
+        val faceWaller = compiler.buildNpcPrompt("luo_ji", "为什么会成为面壁者？", context)
+        assertTrue(faceWaller.debug.authoritativeReplyAvailable)
+        assertTrue(faceWaller.authoritativeReply!!.contains("我不是主动选择成为面壁者"))
+        assertFalse(faceWaller.authoritativeReply!!.contains("泰勒"))
+
+        val relationship = compiler.buildNpcPrompt("luo_ji", "史强是一个怎样的人？", context)
+        assertTrue(relationship.debug.authoritativeReplyAvailable)
+        assertTrue(relationship.authoritativeReply!!.contains("史强是我的保护者与挚友"))
+
+        val goal = compiler.buildNpcPrompt("luo_ji", "用一句话说明你现在最重要的目标。", context)
+        assertTrue(goal.debug.authoritativeReplyAvailable)
+        assertTrue(goal.authoritativeReply!!.startsWith("我现在最重要的目标"))
+    }
+
+    @Test
     fun currentBundleV2KnowledgeSelectionDoesNotInjectFactTextIntoRawPrompt() {
         val compiled = compiler().buildNpcPrompt(
             npcId = "luo_ji",

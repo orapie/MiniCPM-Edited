@@ -38,6 +38,8 @@ data class CompiledCharacterPrompt(
     /** Raw-text, in-memory only snapshots for Debug Logcat. Never persist these. */
     val stageLogs: List<RagPromptStageLog> = emptyList(),
     val publicProfileReply: String? = null,
+    /** Reviewed card/state answer that may bypass model generation entirely. */
+    val authoritativeReply: String? = null,
     val relationshipFacts: List<CharacterRelationship> = emptyList(),
 )
 
@@ -77,6 +79,7 @@ data class CharacterPromptDebug(
     val profileBudgetDroppedCount: Int = 0,
     val profileInjectedChars: Int = 0,
     val publicProfileAnswersQuestion: Boolean = false,
+    val authoritativeReplyAvailable: Boolean = false,
     /** Content-free audit fields for the current DynamicState retrieval path. */
     val stateRoute: String = "not_requested",
     val stateCandidateCount: Int = 0,

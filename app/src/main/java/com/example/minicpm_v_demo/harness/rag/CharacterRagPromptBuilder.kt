@@ -27,10 +27,14 @@ data class CompiledReference(
 
 /** 把角色系统提示与本轮选入的原文参考组合成 Raw Prompt，并保留引用 ID 和选择记录。 */
 class CharacterRagPromptBuilder(
-    private val maxContextChars: Int = 600,
+    private val maxContextChars: Int = 420,
+    private val maxContextTokens: Int = 180,
+    private val maxReferences: Int = 4,
 ) {
     init {
-        require(maxContextChars >= 500) { "maxContextChars must be at least 500" }
+        require(maxContextChars >= 300) { "maxContextChars must be at least 300" }
+        require(maxContextTokens >= 64) { "maxContextTokens must be at least 64" }
+        require(maxReferences in 1..8) { "maxReferences must be between 1 and 8" }
     }
 
     /** 使用角色提示词作为基础，将字符预算内的参考文本与对应引用信息一起返回。 */
@@ -46,12 +50,14 @@ class CharacterRagPromptBuilder(
         require(characterMessages[0].role == "system" && characterMessages[1].role == "user") {
             "character messages must be ordered as system, user"
         }
-        val eligibleResults = if (characterDebug.publicProfileAnswersQuestion) emptyList() else results
+        val eligibleResults = if (
+            characterDebug.publicProfileAnswersQuestion || characterDebug.authoritativeReplyAvailable
+        ) emptyList() else results
         val relationshipHeading = "本轮角色卡关系事实（当前角色的立场）"
         val relationshipLines = mutableListOf<String>()
         val deliveredRelationships = mutableListOf<CharacterRelationship>()
         var relationshipChars = relationshipHeading.length
-        if (!characterDebug.publicProfileAnswersQuestion) {
+        if (!characterDebug.publicProfileAnswersQuestion && !characterDebug.authoritativeReplyAvailable) {
             for (fact in relationshipFacts.distinctBy(CharacterRelationship::targetId)) {
                 val line = "- ${fact.targetName}，关系为${fact.relationshipType.trimEnd('。')}。" +
                     "当前角色的态度为${fact.attitude.trimEnd('。')}。" +
@@ -67,7 +73,15 @@ class CharacterRagPromptBuilder(
             relationshipHeading + "\n" + relationshipLines.joinToString("\n")
         val referenceBudget = if (relationshipContext.isEmpty()) maxContextChars else
             (maxContextChars - relationshipContext.length - 2).coerceAtLeast(0)
-        val (contextText, sources, decisions, references) = compileContext(userInput, eligibleResults, referenceBudget)
+        val referenceTokenBudget = (
+            maxContextTokens - ContextController.estimateTokens(relationshipContext)
+        ).coerceAtLeast(0)
+        val (contextText, sources, decisions, references) = compileContext(
+            userInput,
+            eligibleResults,
+            referenceBudget,
+            referenceTokenBudget,
+        )
         val hasExternalContext = contextText.isNotBlank()
         val system = buildString {
             append(characterMessages[0].content)
@@ -122,6 +136,7 @@ class CharacterRagPromptBuilder(
         query: String,
         results: List<SearchResult>,
         budget: Int,
+        tokenBudget: Int,
     ): Quadruple<String, List<RagSource>, List<RagContextDecision>, List<CompiledReference>> {
         val parts = mutableListOf<String>()
         val sources = mutableListOf<RagSource>()
@@ -141,6 +156,17 @@ class CharacterRagPromptBuilder(
             compareByDescending<SearchResult> { it.score + boosts.getValue(it) }.thenBy { it.chunk.id },
         )
         for (result in rankedResults) {
+            if (references.size >= maxReferences) {
+                decisions += decision(
+                    result,
+                    "dropped",
+                    "reference_limit",
+                    result.chunk.text,
+                    "",
+                    boost = boosts.getValue(result),
+                )
+                continue
+            }
             val boost = boosts.getValue(result)
             val separator = if (parts.isEmpty()) "" else "\n\n"
             val header = "[资料 ${parts.size + 1}]\n"
@@ -178,6 +204,18 @@ class CharacterRagPromptBuilder(
             }
             val body = selected.joinToString("\n") { it.text }
             val block = header + body
+            val proposedContext = (parts + block).joinToString("\n\n")
+            if (ContextController.estimateTokens(proposedContext) > tokenBudget) {
+                decisions += decision(
+                    result,
+                    "dropped",
+                    "context_token_budget_exhausted",
+                    result.chunk.text,
+                    "",
+                    boost = boost,
+                )
+                continue
+            }
             parts += block
             val source = RagSource(result.chunk.sourcePath, result.chunk.start, result.chunk.end, round6(result.score))
             sources += source

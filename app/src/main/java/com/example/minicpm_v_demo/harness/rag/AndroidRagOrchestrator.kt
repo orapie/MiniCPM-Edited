@@ -52,6 +52,8 @@ data class CompiledAndroidPrompt(
     val turnTrace: RagTurnTrace,
     val publicProfileReply: String? = null,
     val authoritativeReply: String? = null,
+    /** Exact evidence texts that survived Agent-A/fallback filtering and reached Agent B. */
+    val referenceTexts: List<String> = emptyList(),
 )
 
 /** 按本轮模式编译 Android 推理请求，协调向量候选召回、角色授权筛选与可选的 Agent A 归因。 */
@@ -297,6 +299,7 @@ class AndroidRagOrchestrator(
                 stageLogs = stageLogs,
                 publicProfileReply = characterPrompt.publicProfileReply,
                 authoritativeReply = characterPrompt.authoritativeReply,
+                referenceTexts = attribution.referenceTexts,
                 turnTrace = RagTurnTrace.create(
                     mode = mode,
                     userInput = userInput,
@@ -319,9 +322,10 @@ class AndroidRagOrchestrator(
         val messages: List<HarnessChatMessage>,
         val trace: AttributionRewriteTrace,
         val stageLogs: List<RagPromptStageLog>,
+        val referenceTexts: List<String> = emptyList(),
     )
 
-    /** 可选归因通过本地编译和验证后才用于生成。归因不可用或失败时保留 Raw Prompt 作为本轮请求。 */
+    /** 可选归因通过本地编译和验证后才用于生成。失败时只保留一条最高排名资料，避免 Raw Prompt 污染回答。 */
     private fun rewriteFinalPrompt(
         raw: RawPromptPackage,
         rawMessages: List<HarnessChatMessage>,
@@ -350,34 +354,35 @@ class AndroidRagOrchestrator(
             RagPromptSnapshot(systemPrompt = rawMessages[0].content, userPrompt = rawMessages[1].content),
         )
         if (!finalPromptRewriteService.enabled) {
-            return AttributionResolution(
-                messages = rawMessages,
-                trace = baseTrace.copy(status = "disabled", reason = "disabled"),
-                stageLogs = listOf(
+            return conservativeFallback(
+                raw = raw,
+                baseTrace = baseTrace,
+                format = format,
+                status = "disabled",
+                reason = "disabled",
+                precedingStages = listOf(
                     rawStage,
                     RagPromptStageLog.skipped(RagPromptStage.AGENT_A_REQUEST, "disabled"),
-                    RagPromptStageLog.skipped(RagPromptStage.FINAL_PROMPT_VALIDATED, "disabled"),
+                    RagPromptStageLog.skipped(RagPromptStage.AGENT_A_RESULT, "disabled"),
                 ),
             )
         }
         val compiler = attributionRequestCompiler
-            ?: return AttributionResolution(
-                messages = rawMessages,
-                trace = baseTrace.copy(status = "fallback", reason = "agent_a_template_unavailable"),
-                stageLogs = listOf(
+            ?: return conservativeFallback(
+                raw, baseTrace, format, "fallback", "agent_a_template_unavailable",
+                precedingStages = listOf(
                     rawStage,
                     RagPromptStageLog.skipped(RagPromptStage.AGENT_A_REQUEST, "agent_a_template_unavailable"),
-                    RagPromptStageLog.skipped(RagPromptStage.FINAL_PROMPT_VALIDATED, "agent_a_template_unavailable"),
+                    RagPromptStageLog.skipped(RagPromptStage.AGENT_A_RESULT, "agent_a_template_unavailable"),
                 ),
             )
         val request = runCatching { compiler.compile(raw) }.getOrElse { error ->
-            return AttributionResolution(
-                messages = rawMessages,
-                trace = baseTrace.copy(status = "fallback", reason = "agent_a_request_compile_failed"),
-                stageLogs = listOf(
+            return conservativeFallback(
+                raw, baseTrace, format, "fallback", "agent_a_request_compile_failed",
+                precedingStages = listOf(
                     rawStage,
                     RagPromptStageLog.skipped(RagPromptStage.AGENT_A_REQUEST, "agent_a_request_compile_failed"),
-                    RagPromptStageLog.skipped(RagPromptStage.FINAL_PROMPT_VALIDATED, "agent_a_request_compile_failed"),
+                    RagPromptStageLog.skipped(RagPromptStage.AGENT_A_RESULT, "agent_a_request_compile_failed"),
                 ),
             )
         }
@@ -386,35 +391,28 @@ class AndroidRagOrchestrator(
             RagPromptSnapshot(systemPrompt = request.messages[0].content, userPrompt = request.messages[1].content),
         )
         val result = runCatching { finalPromptRewriteService.rewrite(request) }.getOrElse { error ->
-            return AttributionResolution(
-                messages = rawMessages,
-                trace = baseTrace.copy(status = "fallback", reason = "agent_a_failed"),
-                stageLogs = listOf(
+            return conservativeFallback(
+                raw, baseTrace, format, "fallback", "agent_a_failed",
+                precedingStages = listOf(
                     rawStage,
                     requestStage,
-                    RagPromptStageLog.skipped(RagPromptStage.FINAL_PROMPT_VALIDATED, "agent_a_failed"),
+                    RagPromptStageLog.skipped(RagPromptStage.AGENT_A_RESULT, "agent_a_failed"),
                 ),
             )
         }
         return when (result) {
-            is AttributionAgentResult.Fallback -> AttributionResolution(
-                messages = rawMessages,
-                trace = baseTrace.copy(status = "fallback", reason = result.reason),
-                stageLogs = listOf(
+            is AttributionAgentResult.Fallback -> conservativeFallback(
+                raw, baseTrace, format, "fallback", result.reason,
+                precedingStages = listOf(
                     rawStage,
                     requestStage,
-                    RagPromptStageLog.skipped(RagPromptStage.FINAL_PROMPT_VALIDATED, result.reason),
+                    RagPromptStageLog.skipped(RagPromptStage.AGENT_A_RESULT, result.reason),
                 ),
             )
             is AttributionAgentResult.Draft -> when (val validation = FinalPromptValidator().validate(raw, result.draft)) {
-                is FinalPromptValidation.Rejected -> AttributionResolution(
-                    messages = rawMessages,
-                    trace = baseTrace.copy(status = "fallback", reason = validation.code, modelId = result.modelId),
-                    stageLogs = listOf(
-                        rawStage,
-                        requestStage,
-                        RagPromptStageLog.skipped(RagPromptStage.FINAL_PROMPT_VALIDATED, validation.code),
-                    ),
+                is FinalPromptValidation.Rejected -> conservativeFallback(
+                    raw, baseTrace, format, "fallback", validation.code, result.modelId,
+                    precedingStages = listOf(rawStage, requestStage, agentAResultStage(result.draft)),
                 )
                 FinalPromptValidation.Accepted -> {
                     val started = System.nanoTime()
@@ -428,6 +426,7 @@ class AndroidRagOrchestrator(
                         trace = baseTrace.copy(
                             status = "success",
                             modelId = result.modelId,
+                            includedReferenceCount = materialized.includedReferences.size,
                             finalPromptFormat = materialized.format,
                             finalPromptSchemaVersion = materialized.schemaVersion,
                             formatFallbackReason = materialized.formatFallbackReason,
@@ -439,16 +438,66 @@ class AndroidRagOrchestrator(
                         stageLogs = listOf(
                             rawStage,
                             requestStage,
+                            agentAResultStage(result.draft),
                             RagPromptStageLog.emitted(
                                 RagPromptStage.FINAL_PROMPT_VALIDATED,
                                 RagPromptSnapshot(systemPrompt = messages[0].content, userPrompt = messages[1].content),
                             ),
                         ),
+                        referenceTexts = materialized.includedReferences,
                     )
                 }
             }
         }
     }
+
+    private fun conservativeFallback(
+        raw: RawPromptPackage,
+        baseTrace: AttributionRewriteTrace,
+        format: AgentBPromptFormat,
+        status: String,
+        reason: String,
+        modelId: String? = null,
+        precedingStages: List<RagPromptStageLog>,
+    ): AttributionResolution {
+        val started = System.nanoTime()
+        val materialized = FinalPromptMaterializer().materializeConservativeFallback(raw, format)
+        val messages = listOf(
+            HarnessChatMessage("system", materialized.systemPrompt),
+            HarnessChatMessage("user", materialized.userPrompt),
+        )
+        return AttributionResolution(
+            messages = messages,
+            trace = baseTrace.copy(
+                status = status,
+                reason = reason,
+                modelId = modelId,
+                includedReferenceCount = materialized.includedReferences.size,
+                finalPromptFormat = materialized.format,
+                finalPromptSchemaVersion = materialized.schemaVersion,
+                formatFallbackReason = materialized.formatFallbackReason,
+                materializationElapsedMs = (System.nanoTime() - started) / 1_000_000,
+                finalPromptFingerprint = ContentFingerprint.sha256Short(
+                    materialized.systemPrompt + '\u0000' + materialized.userPrompt,
+                ),
+            ),
+            stageLogs = precedingStages + RagPromptStageLog.emitted(
+                RagPromptStage.FINAL_PROMPT_VALIDATED,
+                RagPromptSnapshot(systemPrompt = messages[0].content, userPrompt = messages[1].content),
+            ),
+            referenceTexts = materialized.includedReferences,
+        )
+    }
+
+    private fun agentAResultStage(
+        draft: com.example.minicpm_v_demo.harness.attribution.FinalPromptDraft,
+    ): RagPromptStageLog = RagPromptStageLog.emitted(
+        RagPromptStage.AGENT_A_RESULT,
+        RagPromptSnapshot(retrievalText = draft.references.joinToString("\n") { reference ->
+            "id=${reference.referenceId} role=${reference.focalRole} perspective=${reference.perspective} " +
+                "relation=${reference.evidenceRelation} disposition=${reference.disposition} confidence=${reference.confidence}"
+        }),
+    )
 
     private fun retrieveForActiveRagTurn(
         userInput: String,

@@ -694,6 +694,8 @@ class MainActivity : AppCompatActivity() {
                             identity.aliases,
                             fixedResponse = useFixedResponse,
                             publicProfileReply = promptInput.compiled?.publicProfileReply,
+                            referenceTexts = promptInput.compiled?.referenceTexts.orEmpty(),
+                            previousAssistantText = currentSession?.turns?.lastOrNull()?.assistantText,
                         )
                     }
                     observeRoleplayAttempt(promptInput, userMsg, rawResult.rawOutput, attempt, action, "completed")
@@ -912,16 +914,18 @@ class MainActivity : AppCompatActivity() {
                     "reason=${attributionTrace?.reason ?: "none"} " +
                     "model=${attributionTrace?.modelId ?: "none"} " +
                     "references=${attributionTrace?.referenceCount ?: 0} " +
+                    "includedReferences=${attributionTrace?.includedReferenceCount ?: 0} " +
                     "format=${attributionTrace?.finalPromptFormat ?: "none"} " +
                     "schema=${attributionTrace?.finalPromptSchemaVersion ?: "none"} " +
                     "formatFallback=${attributionTrace?.formatFallbackReason ?: "none"} " +
                     "rawSha=${attributionTrace?.rawPromptFingerprint ?: "none"} " +
                     "finalSha=${attributionTrace?.finalPromptFingerprint ?: "none"}",
             )
-            if (isDebuggableBuild() && getSharedPreferences("rag_debug", MODE_PRIVATE)
-                    .getBoolean("raw_prompt_logcat", false) && compiled.stageLogs.isNotEmpty()) {
+            // Debug builds always print the complete Agent-A request/result and the exact
+            // validated system/user messages delivered to Model B. Release builds never do.
+            if (isDebuggableBuild() && compiled.stageLogs.isNotEmpty()) {
                 runCatching {
-                    RagPromptLogcatPrinter.print(UUID.randomUUID().toString(), compiled.stageLogs)
+                    RagPromptLogcatPrinter.print(traceId, compiled.stageLogs)
                 }.onFailure { error ->
                     // Raw prompt diagnostics must never change compile or generation behavior.
                     Log.w(TAG, "Failed to print transient RAG prompt diagnostics", error)

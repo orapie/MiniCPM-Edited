@@ -40,7 +40,7 @@ class RoleplayPerspectiveTest {
     @Test fun unsafeOutputFallsBackImmediatelyAndFixedResponseCannotBypassGate() {
         val coordinator = RoleplayGenerationCoordinator()
         val text = "阿明决定离开。"
-        assertTrue(coordinator.resolve(0, text, "阿明", "问题") is RoleplayGenerationAction.Fallback)
+        assertTrue(coordinator.resolve(0, text, "阿明", "问题") is RoleplayGenerationAction.Retry)
         assertTrue(coordinator.resolve(0, text, "阿明", "问题", fixedResponse = true) is RoleplayGenerationAction.Fallback)
     }
 }

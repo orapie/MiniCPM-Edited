@@ -11,7 +11,13 @@ object RagPromptLogcatPrinter {
     fun print(turnId: String, stageLogs: List<RagPromptStageLog>) {
         stageLogs.forEachIndexed { index, stageLog ->
             val sequence = index + 1
-            val prefix = "RAG_PROMPT turn=$turnId seq=$sequence stage=${stageLog.stage.name}"
+            val purpose = when (stageLog.stage) {
+                RagPromptStage.AGENT_A_REQUEST -> "MODEL_A_INPUT"
+                RagPromptStage.AGENT_A_RESULT -> "MODEL_A_OUTPUT"
+                RagPromptStage.FINAL_PROMPT_VALIDATED -> "MODEL_B_INPUT"
+                else -> "PIPELINE"
+            }
+            val prefix = "RAG_PROMPT turn=$turnId seq=$sequence stage=${stageLog.stage.name} purpose=$purpose"
             if (stageLog.status == RagPromptStageStatus.SKIPPED) {
                 Log.d(TAG, "$prefix SKIPPED reason=${stageLog.reason ?: "unspecified"}")
                 return@forEachIndexed

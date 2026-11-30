@@ -33,6 +33,9 @@ class ConversationContextCompressor(
         if (maxChars == 0 || session == null || !matches(session, identity)) {
             return CompressedConversationContext.EMPTY
         }
+        if (!ConversationHistoryPolicy.needsHistory(currentQuestion)) {
+            return CompressedConversationContext.EMPTY
+        }
         val summary = summaryBuilder.build(session.turns).trim()
         if (summary.isBlank()) return CompressedConversationContext.EMPTY
         val compressed = ContextController.compress(summary, currentQuestion, maxChars).trim()
@@ -52,4 +55,21 @@ class ConversationContextCompressor(
             session.characterId == identity.characterId &&
             session.storyCutoff == identity.storyCutoff &&
             session.turns.all { it.characterId == identity.characterId }
+}
+
+/** Keeps old model answers out of self-contained turns while preserving explicit follow-ups. */
+internal object ConversationHistoryPolicy {
+    private val signals = listOf(
+        "他", "她", "它", "他们", "她们", "那个", "那件", "那把", "这些", "那些", "这件事",
+        "刚才", "之前说", "你说的", "上一个", "上一条", "继续", "接着", "然后", "后来", "还有",
+        "为什么", "怎么会", "真的吗", "详细", "展开", "再说", "再讲", "呢",
+    )
+
+    fun needsHistory(question: String): Boolean {
+        val normalized = question.trim()
+        if (normalized.isEmpty()) return false
+        if (signals.any { it in normalized }) return true
+        // Very short questions are commonly ellipses even without an explicit pronoun.
+        return normalized.count { it.isLetterOrDigit() } <= 6
+    }
 }

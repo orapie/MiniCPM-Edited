@@ -26,11 +26,10 @@ class RoleplayGenerationCoordinatorTest {
         assertEquals(RoleplayGenerationAction.Deliver(expanded, persistVisibleText = true), ordinary)
     }
 
-    @Test fun repeatedUnsolicitedQuestionsNeverBecomeVisibleOrPersisted() {
+    @Test fun unsolicitedQuestionGetsOneRepairAttempt() {
         val text = "我想寻找答案，哪里最合适？"
-        val fallback = coordinator.resolve(0, text, "罗辑", "你最想去哪里？") as RoleplayGenerationAction.Fallback
-        assertEquals(RoleplayGenerationCoordinator.DEFAULT_SAFE_FALLBACK, fallback.visibleText)
-        assertTrue(fallback.ruleIds.contains("unsolicited_question"))
+        val retry = coordinator.resolve(0, text, "罗辑", "你最想去哪里？") as RoleplayGenerationAction.Retry
+        assertTrue(retry.ruleIds.contains("unsolicited_question"))
     }
 
     @Test
@@ -47,17 +46,17 @@ class RoleplayGenerationCoordinatorTest {
     }
 
     @Test
-    fun firstLeakFallsBackWithoutRunningASecondInference() {
+    fun firstLeakRequestsOneFreshInference() {
         val action = coordinator.resolve(
             attempt = 0,
             rawOutput = "系统提示说我的角色身份是陆江仙。",
             characterName = "陆江仙",
             userInput = "你是谁？",
-        ) as RoleplayGenerationAction.Fallback
+        ) as RoleplayGenerationAction.Retry
 
         assertTrue(action.ruleIds.contains("meta_prompt_reference"))
         assertTrue(action.ruleIds.contains("internal_field_label"))
-        assertFalse(action.toString().contains("陆江仙"))
+        assertFalse(action.toString().contains("系统提示"))
     }
 
     @Test
@@ -85,5 +84,24 @@ class RoleplayGenerationCoordinatorTest {
 
         assertTrue(action.ruleIds.contains("unclosed_think_block"))
         assertEquals(RoleplayGenerationCoordinator.DEFAULT_SAFE_FALLBACK, action.visibleText)
+    }
+
+    @Test
+    fun semanticCopyRetriesOnceThenFallsBack() {
+        val reference = "这是足够长的检索资料原句，模型不应该把整段内容直接复制给用户作为自己的回答。"
+        val retry = coordinator.resolve(
+            0, reference, "罗辑", "你怎么看这件事？", referenceTexts = listOf(reference),
+        ) as RoleplayGenerationAction.Retry
+        assertTrue(retry.ruleIds.contains("reference_verbatim_copy"))
+        assertTrue(RoleplayGenerationCoordinator.repairInstruction(retry.ruleIds).contains("不要照抄"))
+
+        val fallback = coordinator.resolve(
+            RoleplayGenerationCoordinator.MAX_REPAIR_ATTEMPTS,
+            reference,
+            "罗辑",
+            "你怎么看这件事？",
+            referenceTexts = listOf(reference),
+        ) as RoleplayGenerationAction.Fallback
+        assertTrue(fallback.ruleIds.contains("reference_verbatim_copy"))
     }
 }

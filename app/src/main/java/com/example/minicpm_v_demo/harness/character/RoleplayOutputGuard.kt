@@ -20,6 +20,8 @@ enum class RoleplayLeakRule(
     UNSOLICITED_QUESTION("unsolicited_question", RoleplayLeakSeverity.HIGH),
     SELF_SECOND_PERSON_NARRATION("self_second_person_narration", RoleplayLeakSeverity.HIGH),
     SELF_THIRD_PERSON_NARRATION("self_third_person_narration", RoleplayLeakSeverity.HIGH),
+    REFERENCE_VERBATIM_COPY("reference_verbatim_copy", RoleplayLeakSeverity.HIGH),
+    PREVIOUS_REPLY_REPEAT("previous_reply_repeat", RoleplayLeakSeverity.HIGH),
     POSSIBLE_SELF_NARRATION("possible_self_narration", RoleplayLeakSeverity.WARNING),
 }
 
@@ -56,6 +58,8 @@ object RoleplayOutputGuard {
         characterName: String,
         userInput: String,
         characterAliases: List<String> = emptyList(),
+        referenceTexts: List<String> = emptyList(),
+        previousAssistantText: String? = null,
     ): RoleplayOutputDecision {
         val extraction = RoleplayVisibleText.extract(rawOutput)
         val signals = RoleplayLeakClassifier.classify(
@@ -64,6 +68,8 @@ object RoleplayOutputGuard {
             characterName = characterName,
             characterAliases = characterAliases,
             userInput = userInput,
+            referenceTexts = referenceTexts,
+            previousAssistantText = previousAssistantText,
         )
         val highRiskRuleIds = signals
             .filter { signal -> signal.severity == RoleplayLeakSeverity.HIGH }
@@ -119,6 +125,8 @@ internal object RoleplayLeakClassifier {
         characterName: String,
         characterAliases: List<String> = emptyList(),
         userInput: String = "",
+        referenceTexts: List<String> = emptyList(),
+        previousAssistantText: String? = null,
     ): List<RoleplayOutputSignal> = buildList {
         val unquoted = maskQuotedText(visibleOutput)
         if (visibleOutput.isBlank()) {
@@ -161,7 +169,36 @@ internal object RoleplayLeakClassifier {
         if (characterName.length >= 2 && selfNarrationPattern(characterName).containsMatchIn(unquoted)) {
             add(RoleplayOutputSignal(RoleplayLeakRule.POSSIBLE_SELF_NARRATION, "character-name narration pattern"))
         }
+        if (!requestsQuotation(userInput) && referenceTexts.any { semanticOverlap(visibleOutput, it, 4) >= 0.82 }) {
+            add(RoleplayOutputSignal(RoleplayLeakRule.REFERENCE_VERBATIM_COPY, "high overlap with supplied reference"))
+        }
+        if (!requestsRepeat(userInput) && previousAssistantText?.let {
+                semanticOverlap(visibleOutput, it, 3) >= 0.90
+            } == true) {
+            add(RoleplayOutputSignal(RoleplayLeakRule.PREVIOUS_REPLY_REPEAT, "high overlap with previous assistant reply"))
+        }
     }
+
+    /** Fraction of candidate n-grams also present in source; detects copied excerpts, not just equal strings. */
+    private fun semanticOverlap(candidate: String, source: String, width: Int): Double {
+        val candidateNormalized = normalizeForOverlap(candidate)
+        val sourceNormalized = normalizeForOverlap(source)
+        val minimumLength = if (width == 4) 24 else 12
+        if (candidateNormalized.length < minimumLength || sourceNormalized.length < minimumLength) return 0.0
+        fun ngrams(value: String): Set<String> = (0..value.length - width)
+            .mapTo(linkedSetOf()) { value.substring(it, it + width) }
+        val candidateGrams = ngrams(candidateNormalized)
+        val sourceGrams = ngrams(sourceNormalized)
+        return candidateGrams.intersect(sourceGrams).size.toDouble() / candidateGrams.size.coerceAtLeast(1)
+    }
+
+    private fun normalizeForOverlap(text: String): String = text.lowercase().filter(Char::isLetterOrDigit)
+
+    private fun requestsQuotation(input: String): Boolean =
+        listOf("原话", "原文", "逐字", "引用", "照着说", "怎么说的").any { it in input }
+
+    private fun requestsRepeat(input: String): Boolean =
+        listOf("重复", "再说一遍", "再讲一遍", "刚才说了什么").any { it in input }
 
     private const val AI_IDENTITY = "(?:MiniCPM|AI\\s*助手|人工智能助手|语言模型|通用助手)"
     private val assistantIdentityPattern = Regex(

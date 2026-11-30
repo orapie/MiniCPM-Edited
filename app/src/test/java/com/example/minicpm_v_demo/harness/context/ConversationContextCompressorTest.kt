@@ -26,7 +26,7 @@ class ConversationContextCompressorTest {
 
         val result = ConversationContextCompressor().compress(
             session = session,
-            currentQuestion = "三司是如何建立的？",
+            currentQuestion = "那件事里三司是如何建立的？",
             maxChars = 120,
             identity = identity,
         )
@@ -66,6 +66,37 @@ class ConversationContextCompressorTest {
 
         assertEquals(first, second)
         assertFalse(first.isEmpty)
+    }
+
+    @Test
+    fun selfContainedQuestionDoesNotCarryOldModelAnswer() {
+        val session = session(listOf(turn("你喜欢什么？", "我喜欢旧答案。")))
+
+        val result = ConversationContextCompressor().compress(
+            session,
+            "请介绍你的大学经历",
+            200,
+            identity,
+        )
+
+        assertTrue(result.isEmpty)
+    }
+
+    @Test
+    fun followUpKeepsChronologicalQuestionAnswerPairs() {
+        val session = session(listOf(
+            turn("第一问", "第一答"),
+            turn("第二问", "第二答"),
+            turn("第三问", "第三答"),
+        ))
+
+        val result = ConversationContextCompressor().compress(session, "然后呢？", 300, identity)
+
+        assertFalse(result.isEmpty)
+        assertFalse(result.text.contains("第一问"))
+        assertTrue(result.text.indexOf("第二问") < result.text.indexOf("第二答"))
+        assertTrue(result.text.indexOf("第二答") < result.text.indexOf("第三问"))
+        assertTrue(result.text.indexOf("第三问") < result.text.indexOf("第三答"))
     }
 
     private fun session(turns: List<ChatTurn>) = ChatSession(

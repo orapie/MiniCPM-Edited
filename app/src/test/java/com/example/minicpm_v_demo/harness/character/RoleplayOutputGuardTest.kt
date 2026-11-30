@@ -39,8 +39,8 @@ class RoleplayOutputGuardTest {
                 RoleplayOutputGuard.evaluate(answer, "史强", "你是谁？"))
         }
         val coordinator = RoleplayGenerationCoordinator()
-        val fallback = coordinator.resolve(0, "你是丁仪。", "史强", "你是谁？") as RoleplayGenerationAction.Fallback
-        assertTrue(fallback.ruleIds.contains("self_second_person_narration"))
+        val retry = coordinator.resolve(0, "你是丁仪。", "史强", "你是谁？") as RoleplayGenerationAction.Retry
+        assertTrue(retry.ruleIds.contains("self_second_person_narration"))
     }
     @Test fun selfIdentificationAsAiRetriesWithoutRejectingThirdPartyReferences() {
         val question = "你以前做过什么工作？"
@@ -179,6 +179,27 @@ class RoleplayOutputGuardTest {
             observer.signals.filter { it.severity == RoleplayLeakSeverity.HIGH }.map { it.ruleId },
             (decision as RoleplayOutputDecision.RetryWithRepair).ruleIds,
         )
+    }
+
+    @Test
+    fun detectsReferenceCopyAndPreviousReplyButAllowsExplicitQuotationOrRepeat() {
+        val reference = "这是足够长的一段原句，模型不应该把整段内容直接复制给用户作为自己的回答。"
+        val copied = RoleplayOutputGuard.evaluate(
+            reference, "罗辑", "你怎么看这件事？", referenceTexts = listOf(reference),
+        ) as RoleplayOutputDecision.RetryWithRepair
+        assertTrue(copied.ruleIds.contains("reference_verbatim_copy"))
+        assertTrue(RoleplayOutputGuard.evaluate(
+            reference, "罗辑", "请引用原话", referenceTexts = listOf(reference),
+        ) is RoleplayOutputDecision.Accept)
+
+        val previous = "我认为这件事需要谨慎处理，不能在没有证据时轻易下结论。"
+        val repeated = RoleplayOutputGuard.evaluate(
+            previous, "罗辑", "你大学学什么？", previousAssistantText = previous,
+        ) as RoleplayOutputDecision.RetryWithRepair
+        assertTrue(repeated.ruleIds.contains("previous_reply_repeat"))
+        assertTrue(RoleplayOutputGuard.evaluate(
+            previous, "罗辑", "请再说一遍", previousAssistantText = previous,
+        ) is RoleplayOutputDecision.Accept)
     }
 
     private fun testContext(): RoleplayObservationContext = RoleplayOutputObserver.createContext(

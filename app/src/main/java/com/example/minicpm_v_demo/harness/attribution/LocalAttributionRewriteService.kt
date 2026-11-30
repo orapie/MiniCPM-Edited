@@ -1,6 +1,7 @@
 package com.example.minicpm_v_demo.harness.attribution
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import com.example.minicpm_v_demo.AttributionDeadlineExceeded
 import com.example.minicpm_v_demo.AttributionLlamaEngine
@@ -20,7 +21,7 @@ class LocalAttributionRewriteService(
     private val modelStore = AttributionModelStore(context)
     private val featureFlags = AttributionFeatureFlags(context)
     private val engine = AttributionLlamaEngine.getInstance(context)
-    @Volatile private var circuitOpenAfterTimeout = false
+    @Volatile private var circuitOpenUntilMillis = 0L
 
     override val enabled: Boolean
         get() = featureFlags.localAgentAEnabled &&
@@ -31,7 +32,9 @@ class LocalAttributionRewriteService(
     override fun rewrite(request: AttributionAgentRequest): AttributionAgentResult {
         if (!featureFlags.localAgentAEnabled) return AttributionAgentResult.Fallback("feature_disabled")
         if (!isForegroundRuntimeReady()) return AttributionAgentResult.Fallback("foreground_runtime_unavailable")
-        if (circuitOpenAfterTimeout) return AttributionAgentResult.Fallback("agent_a_circuit_open")
+        val now = SystemClock.elapsedRealtime()
+        if (now < circuitOpenUntilMillis) return AttributionAgentResult.Fallback("agent_a_circuit_open")
+        if (circuitOpenUntilMillis != 0L) circuitOpenUntilMillis = 0L
         val files = modelStore.getSelectedModelFiles()
         if (!files.llmFile.isFile) return AttributionAgentResult.Fallback("agent_a_model_unavailable")
         val spec = requireNotNull(files.entry.attributionSpec)
@@ -65,7 +68,7 @@ class LocalAttributionRewriteService(
             }
         }.getOrElse { error ->
             val timedOut = error is kotlinx.coroutines.TimeoutCancellationException || error is AttributionDeadlineExceeded
-            if (timedOut) circuitOpenAfterTimeout = true
+            if (timedOut) circuitOpenUntilMillis = SystemClock.elapsedRealtime() + CIRCUIT_COOLDOWN_MILLIS
             val reason = if (timedOut) {
                 "agent_a_timeout"
             } else {
@@ -81,7 +84,8 @@ class LocalAttributionRewriteService(
                 "result=${when (result) {
                     is AttributionAgentResult.Draft -> "success"
                     is AttributionAgentResult.Fallback -> result.reason
-                }} circuit_open=$circuitOpenAfterTimeout",
+                }} circuit_open=${SystemClock.elapsedRealtime() < circuitOpenUntilMillis} " +
+                "circuit_reopens_in_ms=${(circuitOpenUntilMillis - SystemClock.elapsedRealtime()).coerceAtLeast(0L)}",
         )
         TurnTimingLogger.stage(
             request.raw.traceId,
@@ -103,5 +107,6 @@ class LocalAttributionRewriteService(
     companion object {
         private const val TAG = "LocalAttribution"
         const val DEFAULT_TIMEOUT_MILLIS = 15_000L
+        const val CIRCUIT_COOLDOWN_MILLIS = 30_000L
     }
 }

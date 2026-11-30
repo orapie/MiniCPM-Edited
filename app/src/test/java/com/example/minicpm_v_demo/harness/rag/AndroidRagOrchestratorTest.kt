@@ -44,9 +44,12 @@ class AndroidRagOrchestratorTest {
             val text = it.compile(question, RagMode.CHARACTER_RAG, "luo_ji", "evt-001")
             val json = it.compile(question, RagMode.CHARACTER_RAG, "luo_ji", "evt-001",
                 agentBPromptFormat = AgentBPromptFormat.JSON)
-            assertEquals(text.rendered.splitPrompt, json.rendered.splitPrompt)
+            assertEquals(AgentBPromptFormat.TEXT, text.attributionTrace?.finalPromptFormat)
+            assertEquals(AgentBPromptFormat.JSON, json.attributionTrace?.finalPromptFormat)
             assertEquals("disabled", json.attributionTrace?.status)
-            assertEquals(AgentBPromptFormat.TEXT, json.attributionTrace?.finalPromptFormat)
+            assertEquals(1, json.attributionTrace?.includedReferenceCount)
+            assertEquals(question, SimpleJsonParser(json.rendered.splitPrompt.userPrompt)
+                .parse().asJsonObject("fallback")["question"])
         }
     }
 
@@ -175,7 +178,7 @@ class AndroidRagOrchestratorTest {
         assertFalse(result.rendered.splitPrompt.systemPrompt.contains("不从检索片段补充经历"))
         assertTrue(result.rendered.splitPrompt.userPrompt.contains(query))
         assertTrue(result.sources.isNotEmpty())
-        assertTrue(result.rendered.splitPrompt.userPrompt.contains("本轮检索资料"))
+        assertTrue(result.rendered.splitPrompt.userPrompt.contains("本轮可用事实"))
         assertEquals("disabled", result.attributionTrace?.status)
         assertEquals("disabled", result.attributionTrace?.reason)
         assertTrue(result.stageLogs.any { it.stage == RagPromptStage.RAW_PROMPT_COMPILED && it.status == RagPromptStageStatus.EMITTED })
@@ -208,7 +211,8 @@ class AndroidRagOrchestratorTest {
             assertTrue(result.contextText.length <= 620) // includes separators between blocks
             assertTrue(result.sources.all { it.source.startsWith("database/") })
             assertTrue(result.turnTrace.external.injectedSourceIds.isNotEmpty())
-            assertTrue(result.rendered.splitPrompt.userPrompt.contains(result.contextText))
+            assertTrue(result.referenceTexts.isNotEmpty())
+            assertTrue(result.referenceTexts.all { text -> result.rendered.splitPrompt.userPrompt.contains(text) })
             assertTrue(result.rendered.splitPrompt.systemPrompt.contains("不是角色亲身记忆"))
         }
         assertTrue(first.rendered.splitPrompt.userPrompt.contains("罗輯现在的身份是什么"))
@@ -224,23 +228,27 @@ class AndroidRagOrchestratorTest {
         assertTrue(result.rendered.splitPrompt.userPrompt.contains("当前角色=罗辑"))
         assertTrue(result.rendered.splitPrompt.userPrompt.contains(result.contextText.substringAfter("\n").substringBefore("\n")))
         assertEquals("success", result.attributionTrace?.status)
+        assertTrue(result.referenceTexts.size in 1..2)
+        assertEquals(result.referenceTexts.size, result.attributionTrace?.includedReferenceCount)
         assertEquals("fake", result.attributionTrace?.modelId)
         assertTrue(result.attributionTrace?.finalPromptFingerprint != "none")
+        assertTrue(result.stageLogs.any { it.stage == RagPromptStage.AGENT_A_RESULT && it.status == RagPromptStageStatus.EMITTED })
         assertTrue(result.stageLogs.any { it.stage == RagPromptStage.FINAL_PROMPT_VALIDATED && it.status == RagPromptStageStatus.EMITTED })
     }
 
-    @Test fun invalidAgentDraftFallsBackToRawPromptWithAReasonCode() {
+    @Test fun invalidAgentDraftFallsBackToOneConservativeReferenceWithAReasonCode() {
         val result = orchestrator(FakeFinalPromptRewriteService { raw -> validDraft(raw).copy(userPrompt = "篡改的问题") })
             .compile("大学社会学", RagMode.CHARACTER_RAG, "luo_ji", "evt-001", agentBPromptFormat = AgentBPromptFormat.JSON)
 
         assertEquals("fallback", result.attributionTrace?.status)
         assertEquals("user_question_mutated", result.attributionTrace?.reason)
-        assertEquals(AgentBPromptFormat.TEXT, result.attributionTrace?.finalPromptFormat)
-        assertFalse(result.rendered.splitPrompt.userPrompt.contains("[参考资料 "))
-        assertTrue(result.rendered.splitPrompt.userPrompt.contains("玩家：大学社会学"))
+        assertEquals(AgentBPromptFormat.JSON, result.attributionTrace?.finalPromptFormat)
+        assertEquals(1, result.attributionTrace?.includedReferenceCount)
+        val fallback = SimpleJsonParser(result.rendered.splitPrompt.userPrompt).parse().asJsonObject("fallback")
+        assertEquals("大学社会学", fallback["question"])
+        assertEquals(1, fallback["references"].asJsonArray("references").size)
         assertTrue(result.stageLogs.any {
-            it.stage == RagPromptStage.FINAL_PROMPT_VALIDATED && it.status == RagPromptStageStatus.SKIPPED &&
-                it.reason == "user_question_mutated"
+            it.stage == RagPromptStage.FINAL_PROMPT_VALIDATED && it.status == RagPromptStageStatus.EMITTED
         })
     }
 

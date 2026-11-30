@@ -17,8 +17,12 @@ class RoleplayGenerationCoordinator(
         characterAliases: List<String> = emptyList(),
         fixedResponse: Boolean = false,
         publicProfileReply: String? = null,
+        referenceTexts: List<String> = emptyList(),
+        previousAssistantText: String? = null,
     ): RoleplayGenerationAction {
-        val decision = RoleplayOutputGuard.evaluate(rawOutput, characterName, userInput, characterAliases)
+        val decision = RoleplayOutputGuard.evaluate(
+            rawOutput, characterName, userInput, characterAliases, referenceTexts, previousAssistantText,
+        )
         if (!fixedResponse && publicProfileReply != null) {
             val approved = RoleplayOutputGuard.evaluate(publicProfileReply, characterName, userInput, characterAliases)
             if (approved is RoleplayOutputDecision.Accept && (decision !is RoleplayOutputDecision.Accept ||
@@ -54,7 +58,7 @@ class RoleplayGenerationCoordinator(
     companion object {
         // A second full mobile inference can double end-to-end latency. Reject
         // unsafe output immediately and use the deterministic safe fallback.
-        const val MAX_REPAIR_ATTEMPTS = 0
+        const val MAX_REPAIR_ATTEMPTS = 1
         const val DEFAULT_SAFE_FALLBACK = "这话我一时说不清。"
         const val PUBLIC_PROFILE_FALLBACK = "public_profile_unverified"
         const val REPAIR_INSTRUCTION =
@@ -66,9 +70,18 @@ class RoleplayGenerationCoordinator(
                     it == RoleplayLeakRule.SELF_THIRD_PERSON_NARRATION.id ||
                     it == RoleplayLeakRule.ASSISTANT_IDENTITY.id
             }
-            return if (perspectiveIssue) {
+            val base = if (perspectiveIssue) {
                 REPAIR_INSTRUCTION + "\n玩家问句里的“你”是当前角色。答自己的身份或经历时，直接从“我”说起。"
             } else REPAIR_INSTRUCTION
+            val semanticRepair = buildList {
+                if (RoleplayLeakRule.REFERENCE_VERBATIM_COPY.id in ruleIds) {
+                    add("不要照抄检索内容，只保留与当前问题有关的事实并用自己的话回答。")
+                }
+                if (RoleplayLeakRule.PREVIOUS_REPLY_REPEAT.id in ruleIds) {
+                    add("当前问题与上一轮不同，不要重复上一轮回答，重新直接回答当前问题。")
+                }
+            }
+            return (listOf(base) + semanticRepair).joinToString("\n")
         }
     }
 }

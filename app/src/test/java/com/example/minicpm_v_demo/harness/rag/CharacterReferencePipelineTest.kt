@@ -135,7 +135,9 @@ class CharacterReferencePipelineTest {
         assertTrue(com.example.minicpm_v_demo.harness.context.ContextController
             .estimateTokens(prompt.contextText) <= 80)
         assertTrue(prompt.contextDecisions.any { it.reason == "reference_limit" ||
-            it.reason == "context_token_budget_exhausted" })
+            it.reason == "context_token_budget_exhausted" ||
+            it.reason == "relevance_below_dynamic_threshold" ||
+            it.reason == "near_duplicate_reference" })
     }
 
     @Test fun questionExcerptKeepsFollowingAnswerAndAttributionWithinBudget() {

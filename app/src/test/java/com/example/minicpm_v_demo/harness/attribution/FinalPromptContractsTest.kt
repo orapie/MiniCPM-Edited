@@ -40,10 +40,11 @@ class FinalPromptContractsTest {
         assertFalse(final.userPrompt.contains("[INST]"))
         assertEquals(raw.userQuestion, payload["question"])
         assertEquals("", payload["conversationContext"])
-        assertEquals(listOf("ref-1", "ref-2"), references.map { it["id"] })
-        assertEquals(listOf(quoted, source.text), references.map { it["text"] })
-        assertEquals(listOf("UNKNOWN", "UNKNOWN"), references.map { it["characterRole"] })
-        assertEquals(listOf("CAUTION", "REJECT"), references.map { it["disposition"] })
+        assertEquals(listOf("ref-1"), references.map { it["id"] })
+        assertEquals(listOf(quoted), references.map { it["text"] })
+        assertEquals(listOf("UNKNOWN"), references.map { it["characterRole"] })
+        assertEquals(listOf("CAUTION"), references.map { it["disposition"] })
+        assertEquals(listOf("ref-1"), final.includedReferenceIds)
     }
 
     @Test fun jsonOverBudgetFallsBackToCompleteText() {
@@ -65,7 +66,53 @@ class FinalPromptContractsTest {
         assertTrue(final.userPrompt.contains("上下文中的代词指向甲"))
         assertTrue(final.userPrompt.contains("甲对罗辑说：你要继续执行计划。"))
         assertTrue(final.userPrompt.contains("参考资料 ref-1"))
-        assertTrue(final.userPrompt.endsWith("玩家：那件事呢？"))
+        assertTrue(final.userPrompt.contains("当前问题：那件事呢？"))
+        assertTrue(final.userPrompt.endsWith("也不要重复上一轮回答。"))
+        assertEquals(listOf("ref-1"), final.includedReferenceIds)
+    }
+
+    @Test fun rejectIsRemovedAndCautionIsUsedOnlyWhenNoUsableReferenceExists() {
+        val source = rawPrompt().references.single()
+        val raw = rawPrompt().copy(references = listOf(
+            source.copy(id = "use-1", text = "可用事实一。"),
+            source.copy(id = "reject", text = "绝不能给模型B。"),
+            source.copy(id = "use-2", text = "可用事实二。"),
+            source.copy(id = "caution", text = "谨慎事实。"),
+        ))
+        fun attribution(id: String, disposition: ReferenceDisposition) = ReferenceAttribution(
+            referenceId = id,
+            focalRole = FocalRole.SUBJECT,
+            perspective = Perspective.THIRD_PERSON,
+            evidenceRelation = EvidenceRelation.NARRATION,
+            disposition = disposition,
+            confidence = if (disposition == ReferenceDisposition.USE) 0.9 else 0.0,
+        )
+        val draft = FinalPromptDraft(raw.schemaVersion, raw.fingerprint, raw.systemPrompt, raw.userQuestion, listOf(
+            attribution("use-1", ReferenceDisposition.USE),
+            attribution("reject", ReferenceDisposition.REJECT),
+            attribution("use-2", ReferenceDisposition.USE),
+            attribution("caution", ReferenceDisposition.CAUTION),
+        ))
+
+        val final = FinalPromptMaterializer().materialize(raw, draft)
+
+        assertEquals(listOf("use-1", "use-2"), final.includedReferenceIds)
+        assertFalse(final.userPrompt.contains("绝不能给模型B"))
+        assertFalse(final.userPrompt.contains("谨慎事实"))
+    }
+
+    @Test fun conservativeFallbackExposesOnlyTheTopRankedReference() {
+        val source = rawPrompt().references.single()
+        val raw = rawPrompt().copy(references = listOf(
+            source.copy(id = "top", text = "最高排名事实。"),
+            source.copy(id = "other", text = "不应进入模型B。"),
+        ))
+
+        val final = FinalPromptMaterializer().materializeConservativeFallback(raw)
+
+        assertEquals(listOf("top"), final.includedReferenceIds)
+        assertTrue(final.userPrompt.contains("最高排名事实"))
+        assertFalse(final.userPrompt.contains("不应进入模型B"))
     }
 
     @Test fun validatorFailsClosedWhenRawQuestionEvidenceOrEntityChanges() {

@@ -685,7 +685,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
                 is RawGenerationResult.Completed -> {
-                    val action = TurnTimingLogger.measure(promptInput.request.traceId, "output_guard") {
+                    val action = TurnTimingLogger.measure(request.traceId, "output_guard") {
                         coordinator.resolve(
                             attempt,
                             rawResult.rawOutput,
@@ -709,8 +709,7 @@ class MainActivity : AppCompatActivity() {
                             persistedAssistantText = action.visibleText.takeIf { action.persistVisibleText },
                         )
                         is RoleplayGenerationAction.Retry -> {
-                            // Do not include the rejected output in this request.  The native
-                            // backend starts a fresh context for each structured prompt.
+                            // The repair request contains only the new prompt and its explicit context.
                             request = request.withRoleplayRepairInstruction(action.ruleIds)
                             useFixedResponse = false
                             Log.i(TAG, "Retrying roleplay generation after rules=${action.ruleIds.joinToString(",")}")
@@ -1012,6 +1011,7 @@ class MainActivity : AppCompatActivity() {
         return copy(
             systemPrompt = repairedSystemPrompt,
             observationId = observationId?.let { "$it-retry" },
+            traceId = traceId?.let { "$it-retry" },
         )
     }
 

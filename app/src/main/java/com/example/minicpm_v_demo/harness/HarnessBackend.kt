@@ -35,6 +35,8 @@ data class SystemPromptPreparation(
     val cacheHit: Boolean,
     val resetMillis: Long,
     val prefillMillis: Long,
+    val reusedTokens: Int? = null,
+    val prefilledTokens: Int? = null,
 )
 
 /** 应用层与推理实现之间的契约。统一模型生命周期、生成流和取消操作。 */
@@ -51,7 +53,7 @@ interface HarnessBackend {
     suspend fun clearContext()
 
     /**
-     * Prepares an exact system prompt. Native backends may rewind to an identical cached prefix;
+     * Prepares the supplied system prompt. Native backends may reuse matching prefix state;
      * the default implementation preserves the previous full-reset behavior for tests/mocks.
      */
     suspend fun prepareSystemPrompt(prompt: String): SystemPromptPreparation {
@@ -68,16 +70,30 @@ interface HarnessBackend {
     }
     fun sendUserPrompt(message: String, predictLength: Int, traceId: String? = null): Flow<String>
 
+    /** Runs a structured request through the backend's prompt preparation and generation path. */
+    fun sendStructuredPrompt(
+        request: HarnessChatRequest,
+        predictLength: Int,
+        preflightStartedAt: Long,
+    ): Flow<String> = flow {
+        val preparationStartedAt = System.nanoTime()
+        val preparation = prepareSystemPrompt(checkNotNull(request.systemPrompt))
+        preparation.logTimings(request.traceId, TurnTimingLogger.elapsedMillis(preparationStartedAt))
+        TurnTimingLogger.stage(
+            request.traceId,
+            "model_b_preflight_total",
+            TurnTimingLogger.elapsedMillis(preflightStartedAt),
+        )
+        emitAll(sendUserPrompt(request.userPrompt, predictLength, request.traceId))
+    }
+
     /** Exact tokenizer count when the active backend exposes one; null for test/mock backends. */
     suspend fun countPromptTokens(prompt: String): Int? = null
 
     /**
      * Sends a role-aware chat request to the runtime.
      *
-     * A structured prompt starts from a fresh context because the native runtime only accepts a
-     * system message immediately after model load/reset. This also prevents a previous turn from
-     * changing the authority or position of the new system message. Conversation history needed by
-     * character mode is already supplied explicitly by the Harness prompt compiler.
+     * Character-mode history is supplied explicitly by the Harness prompt compiler.
      */
     fun sendChatPrompt(request: HarnessChatRequest, predictLength: Int): Flow<String> = flow {
         val preflightStartedAt = System.nanoTime()
@@ -99,37 +115,37 @@ interface HarnessBackend {
                     "observationId=${request.observationId ?: "n/a"}",
             )
         }
-        request.systemPrompt?.let { systemPrompt ->
-            val preparationStartedAt = System.nanoTime()
-            val preparation = prepareSystemPrompt(systemPrompt)
+        if (request.systemPrompt != null) {
+            emitAll(sendStructuredPrompt(request, predictLength, preflightStartedAt))
+        } else {
             TurnTimingLogger.stage(
                 request.traceId,
-                "model_b_context_reset",
-                preparation.resetMillis,
-                "system_cache_hit=${preparation.cacheHit}",
+                "model_b_preflight_total",
+                TurnTimingLogger.elapsedMillis(preflightStartedAt),
             )
-            TurnTimingLogger.stage(
-                request.traceId,
-                "model_b_system_prefill",
-                preparation.prefillMillis,
-                "cache_hit=${preparation.cacheHit}",
-            )
-            TurnTimingLogger.stage(
-                request.traceId,
-                "model_b_system_prepare",
-                TurnTimingLogger.elapsedMillis(preparationStartedAt),
-                "cache_hit=${preparation.cacheHit}",
-            )
+            emitAll(sendUserPrompt(request.userPrompt, predictLength, request.traceId))
         }
         TurnTimingLogger.stage(
             request.traceId,
-            "model_b_preflight_total",
+            "model_b_request_total",
             TurnTimingLogger.elapsedMillis(preflightStartedAt),
         )
-        emitAll(sendUserPrompt(request.userPrompt, predictLength, request.traceId))
     }
 
     fun cancelGeneration()
     fun resetToInitialized()
     fun destroy()
+}
+
+internal fun SystemPromptPreparation.logTimings(traceId: String?, prepareMillis: Long) {
+    val cacheKind = when {
+        cacheHit -> "full"
+        (reusedTokens ?: 0) > 0 -> "partial"
+        else -> "miss"
+    }
+    val cacheDetails = "cache_hit=$cacheHit cache_kind=$cacheKind " +
+        "reused_tokens=${reusedTokens ?: -1} prefilled_tokens=${prefilledTokens ?: -1}"
+    TurnTimingLogger.stage(traceId, "model_b_context_reset", resetMillis, "system_cache_hit=$cacheHit")
+    TurnTimingLogger.stage(traceId, "model_b_system_prefill", prefillMillis, cacheDetails)
+    TurnTimingLogger.stage(traceId, "model_b_system_prepare", prepareMillis, cacheDetails)
 }

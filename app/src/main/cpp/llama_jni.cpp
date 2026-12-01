@@ -1,9 +1,11 @@
 #include <android/log.h>
 #include <jni.h>
+#include <algorithm>
 #include <chrono>
 #include <atomic>
 #include <iomanip>
 #include <cmath>
+#include <optional>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -189,6 +191,8 @@ static common_sampler *new_sampler(float temp) {
     return common_sampler_init(g_model, sparams);
 }
 
+static void reset_long_term_states(bool clear_kv_cache = true);
+
 extern "C"
 JNIEXPORT jint JNICALL
 Java_com_example_minicpm_1v_1demo_LlamaEngine_prepare(JNIEnv * /*env*/, jobject /*unused*/) {
@@ -201,6 +205,9 @@ Java_com_example_minicpm_1v_1demo_LlamaEngine_prepare(JNIEnv * /*env*/, jobject 
         return 1;
     }
     g_context = context;
+#if !defined(ATTRIBUTION_RUNTIME)
+    reset_long_term_states(false);
+#endif
     g_batch = llama_batch_init(BATCH_SIZE, 0, 1);
     g_chat_templates = common_chat_templates_init(g_model, "");
     g_sampler = new_sampler(DEFAULT_SAMPLER_TEMP);
@@ -221,17 +228,32 @@ static std::vector<common_chat_msg> chat_msgs;
 static llama_pos system_prompt_position;
 static llama_pos current_position;
 static llama_pos generation_start_position;
+#if !defined(ATTRIBUTION_RUNTIME)
+// Actual input token IDs, excluding all sampled assistant tokens.
+static llama_tokens system_prompt_tokens;
+static llama_tokens user_prompt_tokens;
+static int last_user_prompt_token_count;
+#endif
 
-static void reset_long_term_states(const bool clear_kv_cache = true) {
+static void reset_long_term_states(const bool clear_kv_cache) {
     chat_msgs.clear();
     system_prompt_position = 0;
     current_position = 0;
+#if !defined(ATTRIBUTION_RUNTIME)
+    system_prompt_tokens.clear();
+    user_prompt_tokens.clear();
+    last_user_prompt_token_count = 0;
+#endif
 
     if (clear_kv_cache)
         llama_memory_clear(llama_get_memory(g_context), false);
 }
 
 static void shift_context() {
+#if !defined(ATTRIBUTION_RUNTIME)
+    system_prompt_tokens.clear();
+    user_prompt_tokens.clear();
+#endif
     const int n_discard = (current_position - system_prompt_position) / 2;
     LOGi("%s: Discarding %d tokens", __func__, n_discard);
     llama_memory_seq_rm(llama_get_memory(g_context), 0, system_prompt_position, system_prompt_position + n_discard);
@@ -240,15 +262,29 @@ static void shift_context() {
     LOGi("%s: Context shifting done! Current position: %d", __func__, current_position);
 }
 
-static std::string chat_add_and_format(const std::string &role, const std::string &content) {
-    common_chat_msg new_msg;
-    new_msg.role = role;
-    new_msg.content = content;
-    auto formatted = common_chat_format_single(
-            g_chat_templates.get(), chat_msgs, new_msg, role == ROLE_USER, true);
-    chat_msgs.push_back(new_msg);
-    LOGi("%s: Formatted and added %s message, bytes=%zu", __func__, role.c_str(), formatted.size());
-    return formatted;
+static std::optional<std::string> format_chat_message(const std::vector<common_chat_msg> &history,
+                                                      const common_chat_msg &message) {
+    try {
+        return common_chat_format_single(
+                g_chat_templates.get(), history, message, message.role == ROLE_USER, true);
+    } catch (const std::exception &error) {
+        LOGw("%s: Could not render %s message: %s", __func__, message.role.c_str(), error.what());
+        return std::nullopt;
+    }
+}
+
+static std::optional<std::string> format_complete_prompt(const common_chat_msg &system,
+                                                         const common_chat_msg &user) {
+    common_chat_templates_inputs inputs;
+    inputs.messages = {system, user};
+    inputs.enable_thinking = g_enable_thinking;
+    inputs.force_pure_content = true;
+    try {
+        return common_chat_templates_apply(g_chat_templates.get(), inputs).prompt;
+    } catch (const std::exception &error) {
+        LOGe("%s: Could not render complete chat prompt: %s", __func__, error.what());
+        return std::nullopt;
+    }
 }
 
 // common_chat_format_single() currently does not expose the template's
@@ -340,12 +376,22 @@ Java_com_example_minicpm_1v_1demo_LlamaEngine_processSystemPrompt(
     reset_short_term_states();
 
     const auto *system_prompt = env->GetStringUTFChars(jsystem_prompt, nullptr);
-    LOGd("%s: System prompt received", __func__);
-    const std::string formatted_system_prompt = chat_add_and_format(ROLE_SYSTEM, system_prompt);
+    if (!system_prompt) return 1;
+    common_chat_msg system;
+    system.role = ROLE_SYSTEM;
+    system.content = system_prompt;
     env->ReleaseStringUTFChars(jsystem_prompt, system_prompt);
 
-    const auto system_tokens = common_tokenize(g_context, formatted_system_prompt,
-                                               current_position == 0, true);
+    const auto formatted = format_chat_message(chat_msgs, system);
+    if (!formatted) {
+        if (current_position != 0 || !chat_msgs.empty()) return 3;
+        // Some templates, including Qwen3.5, require a real user message to render.
+        chat_msgs.push_back(std::move(system));
+        LOGi("%s: Deferring system prompt until the user message is available", __func__);
+        return 0;
+    }
+
+    auto system_tokens = common_tokenize(g_context, *formatted, current_position == 0, true);
     const int max_batch_size = DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM;
     if ((int) system_tokens.size() > max_batch_size) {
         LOGe("%s: System prompt too long for context! %d tokens, max: %d",
@@ -357,7 +403,11 @@ Java_com_example_minicpm_1v_1demo_LlamaEngine_processSystemPrompt(
         LOGe("%s: llama_decode() failed!", __func__);
         return 2;
     }
+#if !defined(ATTRIBUTION_RUNTIME)
+    llama_synchronize(g_context);
+#endif
 
+    chat_msgs.push_back(std::move(system));
     current_position += (int) system_tokens.size();
     LOGi("%s: system_tokens=%d current_position=%d eval_ms=%lld",
          __func__, (int) system_tokens.size(), current_position,
@@ -365,6 +415,12 @@ Java_com_example_minicpm_1v_1demo_LlamaEngine_processSystemPrompt(
              SteadyClock::now() - started_at).count());
 
     system_prompt_position = current_position;
+#if !defined(ATTRIBUTION_RUNTIME)
+    if (system_prompt_position < max_batch_size &&
+        system_prompt_position == static_cast<llama_pos>(system_tokens.size())) {
+        system_prompt_tokens = std::move(system_tokens);
+    }
+#endif
     return 0;
 }
 
@@ -384,32 +440,236 @@ Java_com_example_minicpm_1v_1demo_LlamaEngine_fullReset(JNIEnv *, jobject) {
     LOGi("%s: Fast reset complete - KV cache cleared, context reused, sampler reinitialized", __func__);
 }
 
-extern "C"
-JNIEXPORT jint JNICALL
+static bool has_system_message() {
+    return !chat_msgs.empty() && chat_msgs.front().role == ROLE_SYSTEM;
+}
+
+static bool restore_kv_prefix(llama_pos prefix) {
+    llama_synchronize(g_context);
+    auto *memory = llama_get_memory(g_context);
+    return memory && llama_memory_seq_rm(memory, 0, prefix, -1) &&
+           llama_memory_seq_pos_min(memory, 0) == 0 &&
+           llama_memory_seq_pos_max(memory, 0) == prefix - 1;
+}
+
+static void reset_after_rewind(llama_pos prefix) {
+    current_position = prefix;
+    generation_start_position = prefix;
+    chat_msgs.resize(1);
+    reset_short_term_states();
+#if !defined(ATTRIBUTION_RUNTIME)
+    user_prompt_tokens.clear();
+#endif
+    common_sampler_free(g_sampler);
+    g_sampler = new_sampler(DEFAULT_SAMPLER_TEMP);
+}
+
+#if defined(ATTRIBUTION_RUNTIME)
+extern "C" JNIEXPORT jint JNICALL
 Java_com_example_minicpm_1v_1demo_LlamaEngine_rewindToSystemPrompt(JNIEnv *, jobject) {
     if (!g_context || system_prompt_position <= 0 || current_position < system_prompt_position) {
         LOGw("%s: No valid system prefix to reuse", __func__);
         return 1;
     }
-    if (chat_msgs.empty() || chat_msgs.front().role != ROLE_SYSTEM) {
+    if (!has_system_message()) {
         LOGw("%s: Chat history has no system message to preserve", __func__);
         return 2;
     }
 
-    if (current_position > system_prompt_position) {
-        llama_memory_seq_rm(
-                llama_get_memory(g_context), 0, system_prompt_position, current_position);
+    if (!restore_kv_prefix(system_prompt_position)) {
+        LOGw("%s: Could not restore the complete system prefix", __func__);
+        return 3;
     }
-    current_position = system_prompt_position;
-    generation_start_position = system_prompt_position;
-    chat_msgs.resize(1);
-    reset_short_term_states();
-    common_sampler_free(g_sampler);
-    g_sampler = new_sampler(DEFAULT_SAMPLER_TEMP);
-
+    reset_after_rewind(system_prompt_position);
     LOGi("%s: Reused system KV prefix at position %d", __func__, system_prompt_position);
     return 0;
 }
+#else
+static bool supports_partial_prefix_reuse() {
+    // Sliding-window and recurrent models can discard earlier state.
+    return llama_model_n_swa(g_model) == 0 && !llama_model_is_recurrent(g_model) &&
+           !llama_model_is_hybrid(g_model);
+}
+
+static bool has_cached_system_prefix() {
+    return g_context && !system_prompt_tokens.empty() && has_system_message() &&
+           system_prompt_position == static_cast<llama_pos>(system_prompt_tokens.size()) &&
+           current_position >= system_prompt_position;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_example_minicpm_1v_1demo_LlamaEngine_systemPromptTokenCount(JNIEnv *, jobject) {
+    return system_prompt_position;
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_example_minicpm_1v_1demo_LlamaEngine_tryReuseSystemPrompt(
+        JNIEnv *env, jobject, jstring jsystem_prompt) {
+    const auto started_at = SteadyClock::now();
+    if (!has_cached_system_prefix()) return nullptr;
+
+    const char *text = env->GetStringUTFChars(jsystem_prompt, nullptr);
+    if (!text) return nullptr;
+    common_chat_msg system_message;
+    system_message.role = ROLE_SYSTEM;
+    system_message.content = text;
+    env->ReleaseStringUTFChars(jsystem_prompt, text);
+
+    llama_pos reused = system_prompt_position;
+    llama_tokens new_tokens;
+    llama_tokens suffix;
+    const bool exact = system_message.content == chat_msgs.front().content;
+    if (!exact) {
+        if (!supports_partial_prefix_reuse()) return nullptr;
+
+        const auto formatted = format_chat_message({}, system_message);
+        if (!formatted) return nullptr;
+        new_tokens = common_tokenize(g_context, *formatted, true, true);
+        if (new_tokens.size() >= DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM) return nullptr;
+
+        const auto first_difference = std::mismatch(
+                new_tokens.begin(), new_tokens.end(), system_prompt_tokens.begin(), system_prompt_tokens.end());
+        reused = static_cast<llama_pos>(first_difference.first - new_tokens.begin());
+        if (reused == 0) return nullptr;
+        suffix.assign(first_difference.first, new_tokens.end());
+    }
+
+    if (!restore_kv_prefix(reused)) {
+        LOGw("%s: Could not restore the complete system prefix", __func__);
+        system_prompt_tokens.clear();
+        user_prompt_tokens.clear();
+        return nullptr;
+    }
+    reset_after_rewind(reused);
+    chat_msgs.front() = std::move(system_message);
+    const auto prefill_started_at = SteadyClock::now();
+
+    jlong prefill_ms = 0;
+    if (!suffix.empty()) {
+        if (decode_tokens_in_batches(g_context, g_batch, suffix, reused, true)) {
+            system_prompt_tokens.clear();
+            return nullptr;
+        }
+        llama_synchronize(g_context);
+        prefill_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                SteadyClock::now() - prefill_started_at).count();
+    }
+    current_position += static_cast<llama_pos>(suffix.size());
+    system_prompt_position = current_position;
+    if (!exact) system_prompt_tokens = std::move(new_tokens);
+
+    const jlong reset_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            prefill_started_at - started_at).count();
+    const jlong metrics[] = { reused, static_cast<jlong>(suffix.size()), reset_ms, prefill_ms };
+    auto result = env->NewLongArray(4);
+    if (result) env->SetLongArrayRegion(result, 0, 4, metrics);
+    return result;
+}
+#endif
+
+static void prime_thinking_text(const std::string &formatted_user_prompt) {
+    if (formatted_user_prompt.size() >= 8 &&
+        formatted_user_prompt.compare(formatted_user_prompt.size() - 8, 8, "<think>\n") == 0) {
+        cached_token_chars = "<think>\n";
+    }
+}
+
+static void finish_user_prompt(jint n_predict) {
+    generation_start_position = current_position;
+    has_generation_limit = n_predict > 0;
+    if (has_generation_limit) {
+        stop_generation_position = current_position + n_predict;
+        LOGi("%s: finite output limit=%d tokens, stop_position=%d",
+             __func__, n_predict, stop_generation_position);
+    } else {
+        LOGi("%s: unlimited output; stopping only at EOG or user cancellation", __func__);
+    }
+}
+
+#if !defined(ATTRIBUTION_RUNTIME)
+extern "C" JNIEXPORT jint JNICALL
+Java_com_example_minicpm_1v_1demo_LlamaEngine_userPromptTokenCount(JNIEnv *, jobject) {
+    return last_user_prompt_token_count;
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_example_minicpm_1v_1demo_LlamaEngine_tryReuseStructuredPrompt(
+        JNIEnv *env, jobject, jstring jsystem, jstring juser, jint n_predict) {
+    const auto started_at = SteadyClock::now();
+    if (user_prompt_tokens.empty() || !has_cached_system_prefix() ||
+        !supports_partial_prefix_reuse() ||
+        current_position - system_prompt_position < static_cast<llama_pos>(user_prompt_tokens.size())) {
+        return nullptr;
+    }
+
+    auto system = chat_msgs.front();
+    const char *system_text = env->GetStringUTFChars(jsystem, nullptr);
+    if (!system_text) return nullptr;
+    const bool same_system_text = system.content == system_text;
+    system.content = system_text;
+    env->ReleaseStringUTFChars(jsystem, system_text);
+    if (!same_system_text) {
+        const auto formatted_system = format_chat_message({}, system);
+        if (!formatted_system || common_tokenize(g_context, *formatted_system, true, true) != system_prompt_tokens) {
+            return nullptr;
+        }
+    }
+
+    const char *user_text = env->GetStringUTFChars(juser, nullptr);
+    if (!user_text) return nullptr;
+    common_chat_msg user;
+    user.role = ROLE_USER;
+    user.content = user_text;
+    env->ReleaseStringUTFChars(juser, user_text);
+    auto formatted = format_chat_message({system}, user);
+    if (!formatted) return nullptr;
+    apply_thinking_mode_to_generation_prompt(*formatted);
+    auto tokens = common_tokenize(g_context, *formatted, false, true);
+    if (tokens.empty() || system_prompt_position + tokens.size() >= DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM) {
+        return nullptr;
+    }
+
+    const auto difference = std::mismatch(tokens.begin(), tokens.end(),
+                                          user_prompt_tokens.begin(), user_prompt_tokens.end());
+    // Evaluate at least the final input token to obtain fresh logits before sampling.
+    const auto reused = std::min<size_t>(difference.first - tokens.begin(), tokens.size() - 1);
+    if (reused == 0) return nullptr;
+    const llama_tokens suffix(tokens.begin() + reused, tokens.end());
+    const auto resume_position = system_prompt_position + static_cast<llama_pos>(reused);
+    const auto reset_started_at = SteadyClock::now();
+    if (!restore_kv_prefix(resume_position)) {
+        system_prompt_tokens.clear();
+        user_prompt_tokens.clear();
+        LOGw("%s: Could not restore the structured prompt prefix", __func__);
+        return nullptr;
+    }
+    reset_after_rewind(resume_position);
+    chat_msgs.front() = std::move(system);
+    chat_msgs.push_back(std::move(user));
+    prime_thinking_text(*formatted);
+    const auto reset_duration = SteadyClock::now() - reset_started_at;
+
+    if (decode_tokens_in_batches(g_context, g_batch, suffix, resume_position, true)) {
+        system_prompt_tokens.clear();
+        return nullptr;
+    }
+    llama_synchronize(g_context);
+    current_position += static_cast<llama_pos>(suffix.size());
+    finish_user_prompt(n_predict);
+    last_user_prompt_token_count = static_cast<int>(tokens.size());
+    user_prompt_tokens = std::move(tokens);
+
+    const auto user_duration = SteadyClock::now() - started_at - reset_duration;
+    const jlong metrics[] = {
+        system_prompt_position, static_cast<jlong>(reused), static_cast<jlong>(suffix.size()),
+        std::chrono::duration_cast<std::chrono::milliseconds>(reset_duration).count(),
+        std::chrono::duration_cast<std::chrono::milliseconds>(user_duration).count(),
+    };
+    auto result = env->NewLongArray(5);
+    if (result) env->SetLongArrayRegion(result, 0, 5, metrics);
+    return result;
+}
+#endif
 
 extern "C"
 JNIEXPORT void JNICALL
@@ -436,27 +696,33 @@ Java_com_example_minicpm_1v_1demo_LlamaEngine_processUserPrompt(
 ) {
     const auto started_at = SteadyClock::now();
     reset_short_term_states();
+#if !defined(ATTRIBUTION_RUNTIME)
+    user_prompt_tokens.clear();
+    const bool cacheable_user = has_cached_system_prefix() && chat_msgs.size() == 1 &&
+                                current_position == system_prompt_position;
+#endif
 
     const auto *const user_prompt = env->GetStringUTFChars(juser_prompt, nullptr);
-    LOGd("%s: User prompt received", __func__);
-
-    std::string content_for_format(user_prompt);
-    if (content_for_format.empty()) {
-        content_for_format = " ";
-    }
-
-    auto formatted_user_prompt = chat_add_and_format(ROLE_USER, content_for_format.c_str());
-    apply_thinking_mode_to_generation_prompt(formatted_user_prompt);
+    if (!user_prompt) return 1;
+    common_chat_msg user;
+    user.role = ROLE_USER;
+    user.content = *user_prompt ? user_prompt : " ";
     env->ReleaseStringUTFChars(juser_prompt, user_prompt);
 
-    if (formatted_user_prompt.size() >= 8 &&
-        formatted_user_prompt.compare(formatted_user_prompt.size() - 8, 8, "<think>\n") == 0) {
-        cached_token_chars = "<think>\n";
-    }
+    const bool deferred_system = current_position == 0 && chat_msgs.size() == 1 && has_system_message();
+    auto formatted = deferred_system ? format_complete_prompt(chat_msgs.front(), user)
+                                     : format_chat_message(chat_msgs, user);
+    if (!formatted) return 3;
+    apply_thinking_mode_to_generation_prompt(*formatted);
+    prime_thinking_text(*formatted);
 
-    auto user_tokens = common_tokenize(g_context, formatted_user_prompt, current_position == 0, true);
+    auto user_tokens = common_tokenize(g_context, *formatted, current_position == 0, true);
     const int user_prompt_size = (int) user_tokens.size();
     const int max_batch_size = DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM;
+    if (deferred_system && user_prompt_size >= max_batch_size) {
+        LOGe("%s: Combined system/user prompt too long: %d tokens", __func__, user_prompt_size);
+        return 1;
+    }
     int skipped_tokens = 0;
     if (user_prompt_size > max_batch_size) {
         skipped_tokens = user_prompt_size - max_batch_size;
@@ -472,22 +738,21 @@ Java_com_example_minicpm_1v_1demo_LlamaEngine_processUserPrompt(
     // Advance by the number of tokens actually decoded.  When the user
     // prompt exceeds the context budget, user_tokens has been resized;
     // using the original size desynchronizes current_position from KV.
+    chat_msgs.push_back(std::move(user));
     current_position += (int) user_tokens.size();
-    generation_start_position = current_position;
+    finish_user_prompt(n_predict);
     LOGi("%s: user_tokens=%d original_tokens=%d skipped_tokens=%d current_position=%d eval_ms=%lld",
          __func__, (int) user_tokens.size(), user_prompt_size, skipped_tokens,
          current_position,
          (long long) std::chrono::duration_cast<std::chrono::milliseconds>(
              SteadyClock::now() - started_at).count());
 
-    has_generation_limit = n_predict > 0;
-    if (has_generation_limit) {
-        stop_generation_position = current_position + n_predict;
-        LOGi("%s: finite output limit=%d tokens, stop_position=%d",
-             __func__, n_predict, stop_generation_position);
-    } else {
-        LOGi("%s: unlimited output; stopping only at EOG or user cancellation", __func__);
+#if !defined(ATTRIBUTION_RUNTIME)
+    last_user_prompt_token_count = static_cast<int>(user_tokens.size());
+    if (cacheable_user && !system_prompt_tokens.empty() && skipped_tokens == 0) {
+        user_prompt_tokens = std::move(user_tokens);
     }
+#endif
     return 0;
 }
 
@@ -579,7 +844,10 @@ Java_com_example_minicpm_1v_1demo_LlamaEngine_generateNextToken(
                 assistant_content.erase(0, 1);
             }
         }
-        chat_add_and_format(ROLE_ASSISTANT, assistant_content);
+        common_chat_msg assistant;
+        assistant.role = ROLE_ASSISTANT;
+        assistant.content = std::move(assistant_content);
+        chat_msgs.push_back(std::move(assistant));
         return nullptr;
     }
 

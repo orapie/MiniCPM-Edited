@@ -31,6 +31,8 @@ class AttributionLlamaEngine private constructor(context: Context) {
     @Volatile private var initialized = false
     private val _loadedModelPath = MutableStateFlow<String?>(null)
     val loadedModelPath = _loadedModelPath.asStateFlow()
+    // Accessed on dispatcher. Only a completed request can publish a reusable prefix.
+    private var cachedSystemPrompt: String? = null
 
     suspend fun loadTextModel(model: ModelInfo, modelFile: File) {
         awaitBackend()
@@ -70,14 +72,25 @@ class AttributionLlamaEngine private constructor(context: Context) {
         require(maxOutputTokens in 1..1_024) { "attribution_output_limit_invalid" }
         val remainingMillis = (deadlineNanos - System.nanoTime()) / 1_000_000
         if (remainingMillis <= 0) throw AttributionDeadlineExceeded()
+        val hasMatchingSystemPrompt = cachedSystemPrompt == systemPrompt
+        cachedSystemPrompt = null
         try {
+            // Both rewind and reset recreate the sampler with this request's grammar.
             configureRequest(remainingMillis, grammar)
-            fullReset()
-            val systemStartedAt = System.nanoTime()
-            val systemStatus = processSystemPrompt(systemPrompt)
-            val systemPrefillMillis = elapsedMillis(systemStartedAt)
+            val systemCacheHit = hasMatchingSystemPrompt && rewindToSystemPrompt() == 0
+            val systemPrefillMillis = if (systemCacheHit) {
+                0L
+            } else {
+                fullReset()
+                val systemStartedAt = System.nanoTime()
+                val systemStatus = processSystemPrompt(systemPrompt)
+                val millis = elapsedMillis(systemStartedAt)
+                if (requestAborted()) throw AttributionDeadlineExceeded()
+                check(systemStatus == 0) { "attribution_system_prefill_failed" }
+                millis
+            }
             if (requestAborted()) throw AttributionDeadlineExceeded()
-            check(systemStatus == 0) { "attribution_system_prefill_failed" }
+            TurnTimingLogger.stage(traceId, "model_a_system_prefill", systemPrefillMillis, "cache_hit=$systemCacheHit")
             val userStartedAt = System.nanoTime()
             val userStatus = processUserPrompt(userPrompt, maxOutputTokens)
             val userPrefillMillis = elapsedMillis(userStartedAt)
@@ -95,6 +108,8 @@ class AttributionLlamaEngine private constructor(context: Context) {
                 }
                 if (requestAborted()) throw AttributionDeadlineExceeded()
             }
+            coroutineContext.ensureActive()
+            cachedSystemPrompt = systemPrompt
             val generationMillis = elapsedMillis(generationStartedAt)
             val totalMillis = elapsedMillis(requestStartedAt)
             TurnTimingLogger.stage(
@@ -103,7 +118,6 @@ class AttributionLlamaEngine private constructor(context: Context) {
                 loadMillis,
                 "warm_model=$wasLoaded model=${model.id}",
             )
-            TurnTimingLogger.stage(traceId, "model_a_system_prefill", systemPrefillMillis)
             TurnTimingLogger.stage(traceId, "model_a_user_prefill", userPrefillMillis)
             TurnTimingLogger.stage(
                 traceId,
@@ -115,7 +129,7 @@ class AttributionLlamaEngine private constructor(context: Context) {
             Log.i(
                 TAG,
                 "AGENT_A_PERF trace_id=${traceId ?: "n/a"} model=${model.id} warm_model=$wasLoaded load_ms=$loadMillis " +
-                    "system_prefill_ms=$systemPrefillMillis user_prefill_ms=$userPrefillMillis " +
+                    "system_cache_hit=$systemCacheHit system_prefill_ms=$systemPrefillMillis user_prefill_ms=$userPrefillMillis " +
                     "generation_ms=$generationMillis total_ms=$totalMillis " +
                     "sampled_tokens=$sampledTokens output_chars=${output.length} limit=$maxOutputTokens",
             )
@@ -141,6 +155,7 @@ class AttributionLlamaEngine private constructor(context: Context) {
     }
 
     private fun unloadLoadedModel() {
+        cachedSystemPrompt = null
         if (_loadedModelPath.value != null) {
             unload()
             _loadedModelPath.value = null
@@ -173,6 +188,7 @@ class AttributionLlamaEngine private constructor(context: Context) {
     private external fun processUserPrompt(userPrompt: String, predictLength: Int): Int
     private external fun generateNextToken(): String?
     private external fun fullReset()
+    private external fun rewindToSystemPrompt(): Int
     private external fun nativeCancelGeneration()
     private external fun configureRequest(remainingMillis: Long, grammar: String)
     private external fun requestAborted(): Boolean

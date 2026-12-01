@@ -44,9 +44,11 @@ $aggregateOrMilestoneStages = @(
     'attribution_pipeline',
     'model_a_engine_total',
     'model_a_service_total',
+    'model_b_system_prepare',
     'model_b_preflight_total',
     'model_b_ttft',
     'model_b_total',
+    'model_b_request_total',
     'ui_first_visible_text',
     'response_pipeline_total',
     'turn_total'

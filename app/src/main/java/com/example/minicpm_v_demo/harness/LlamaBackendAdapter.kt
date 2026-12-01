@@ -35,6 +35,9 @@ class LlamaBackendAdapter(context: Context) : HarnessBackend {
     override fun sendUserPrompt(message: String, predictLength: Int, traceId: String?): Flow<String> =
         engine.sendUserPrompt(message, predictLength, traceId)
 
+    override fun sendStructuredPrompt(request: HarnessChatRequest, predictLength: Int, preflightStartedAt: Long): Flow<String> =
+        engine.sendStructuredPrompt(request, predictLength, preflightStartedAt)
+
     override suspend fun countPromptTokens(prompt: String): Int =
         engine.countPromptTokens(prompt)
 

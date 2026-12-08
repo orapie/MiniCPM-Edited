@@ -14,7 +14,6 @@
     <string name="status_ready">Model ready</string>
     <string name="status_generating">Generating…</string>
     <string name="status_downloading">Downloading model…</string>
-    <string name="hint_server">Server address (e.g. 192.168.1.100:8888)</string>
     <string name="download">Download</string>
     <string name="load_model">Load Model</string>
     <string name="hint_input">Message</string>
@@ -59,7 +58,6 @@
     <string name="go_download">Download</string>
     <string name="reload_model">Reload</string>
     <string name="no_model_file">No model file</string>
-    <string name="select_model">Select Model</string>
     <string name="delete_model_files">Delete Model Files</string>
 
     <!-- MainActivity -->
@@ -83,13 +81,10 @@
     <string name="switching_to">Switching to %1$s…</string>
     <string name="toast_load_success">%1$s loaded successfully!</string>
     <string name="toast_load_failed">Load failed: %1$s</string>
-    <string name="toast_downloading">Downloading…</string>
-    <string name="toast_already_downloaded">Model files already exist, no need to re-download</string>
     <string name="toast_already_loading">Model is loading…</string>
     <string name="toast_model_not_found">Model file not found, please download first</string>
     <string name="toast_model_loaded">Model loaded successfully!</string>
     <string name="download_complete_status">Download complete! Tap Load Model</string>
-    <string name="download_complete_toast">Download complete!</string>
     <string name="download_cancelled">Download cancelled</string>
     <string name="download_failed">Download failed: %1$s</string>
     <string name="toast_notification_denied">Notification permission denied. Download will continue, but you won\'t see progress notifications.</string>
@@ -110,7 +105,6 @@
 
     <!-- ModelDownloadService / notification -->
     <string name="download_preparing">Preparing download…</string>
-    <string name="download_complete_short">Download complete</string>
     <string name="notification_download_title">MiniCPM Model Download</string>
     <string name="notification_channel_name">Model Download</string>
     <string name="notification_channel_desc">Shows progress when downloading MiniCPM model weights in the background</string>

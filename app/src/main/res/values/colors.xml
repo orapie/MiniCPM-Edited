@@ -13,8 +13,6 @@
     <color name="surface_variant">#FFF3F4F6</color>
     <color name="on_surface_variant">#FF49454F</color>
     <color name="outline">#FF79747E</color>
-    <color name="black">#FF000000</color>
-    <color name="white">#FFFFFFFF</color>
 
     <color name="model_installed_green">#176749</color>
 

@@ -15,12 +15,14 @@ data class HarnessChatRequest(
     val observationId: String? = null,
     /** Correlates all latency stages belonging to one user turn. */
     val traceId: String? = null,
+    val compactRoleplay: Boolean = false,
 ) {
     init {
         require(userPrompt.isNotBlank()) { "User prompt must not be blank" }
         require(systemPrompt == null || systemPrompt.isNotBlank()) {
             "System prompt must be null or non-blank"
         }
+        require(!compactRoleplay || systemPrompt != null) { "Compact roleplay requires a system message" }
         require(observationId == null || observationId.isNotBlank()) {
             "Observation id must be null or non-blank"
         }

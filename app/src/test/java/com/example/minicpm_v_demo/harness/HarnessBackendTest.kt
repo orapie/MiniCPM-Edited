@@ -46,6 +46,23 @@ class HarnessBackendTest {
     }
 
     @Test
+    fun compactRequestUsesTheStructuredSystemAndUserPath() = runBlocking {
+        val backend = RecordingBackend()
+        val request = HarnessChatRequest(userPrompt = "short evidence", systemPrompt = "role identity", compactRoleplay = true)
+
+        backend.sendChatPrompt(request, 64).toList()
+
+        assertEquals(listOf("clear", "system:role identity", "user:short evidence:64"), backend.calls)
+    }
+
+    @Test
+    fun compactRequestRequiresSystemPrompt() {
+        assertThrows(IllegalArgumentException::class.java) {
+            HarnessChatRequest(userPrompt = "question", compactRoleplay = true)
+        }
+    }
+
+    @Test
     fun requestRejectsBlankRoleContent() {
         assertThrows(IllegalArgumentException::class.java) {
             HarnessChatRequest(userPrompt = " ")

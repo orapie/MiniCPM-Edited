@@ -191,8 +191,9 @@ class CharacterPromptCompiler(
             "speech_examples" to compileSpeechExamples(npc),
         )
 
-        val mandatoryBaseChars = render(mandatoryBase).length
-        val basePromptFingerprint = ContentFingerprint.sha256Short(render(mandatoryBase))
+        val stableRoleSystemPrompt = render(mandatoryBase)
+        val mandatoryBaseChars = stableRoleSystemPrompt.length
+        val basePromptFingerprint = ContentFingerprint.sha256Short(stableRoleSystemPrompt)
         require(mandatoryBaseChars <= runtimeContext.maxChars) {
             "mandatory character prompt exceeds maxChars without summary: " +
                 "$mandatoryBaseChars > ${runtimeContext.maxChars}"
@@ -514,6 +515,7 @@ class CharacterPromptCompiler(
             legacySkipReason = if (!useLegacyStoryFallback) "not_needed_authorized_graph_facts_available" else null,
         )
         return CompiledCharacterPrompt(
+            stableRoleSystemPrompt = stableRoleSystemPrompt,
             messages = listOf(
                 HarnessChatMessage("system", content),
                 HarnessChatMessage("user", userInput),
@@ -617,6 +619,11 @@ class CharacterPromptCompiler(
             },
             authoritativeReply = authoritativeReply,
             relationshipFacts = if (databaseBundle != null && completePublicFact == null) relationships else emptyList(),
+            evidence = publicFacts.map { CharacterPromptEvidence(it.id, "relevant_profile", it.statement) } +
+                rankedItems.filter { item ->
+                    selected.any { it.id == item.id && it.kind == item.section } &&
+                        !(item.section == "relevant_profile" && item.id in publicFactIds)
+                }.map { CharacterPromptEvidence(it.id, it.section, it.text) },
         )
     }
 

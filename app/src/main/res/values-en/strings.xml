@@ -143,4 +143,8 @@
         <item quantity="one">Downloading %d model</item>
         <item quantity="other">Downloading %d models</item>
     </plurals>
+    <string name="settings_legacy_roleplay_route">Use legacy roleplay routing</string>
+    <string name="compact_agent_required">The new roleplay route needs a downloaded Agent A model. Select or download one in settings.</string>
+    <string name="compact_configure_agent">Configure Agent A</string>
+    <string name="compact_prompt_too_long">This turn exceeds the model context window. Shorten the question and try again.</string>
 </resources>

@@ -19,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.appbar.AppBarLayout
+import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.TextInputEditText
 import com.example.minicpm_v_demo.harness.HarnessChatRequest
 import com.example.minicpm_v_demo.harness.HarnessFacade
@@ -39,6 +40,7 @@ import com.example.minicpm_v_demo.harness.character.RoleplayOutputDecision
 import com.example.minicpm_v_demo.harness.character.RoleplayVisibleText
 import com.example.minicpm_v_demo.harness.rag.AndroidRagOrchestrator
 import com.example.minicpm_v_demo.harness.rag.CompiledAndroidPrompt
+import com.example.minicpm_v_demo.harness.rag.CompactRoleplayDelivery
 import com.example.minicpm_v_demo.harness.rag.RagMode
 import com.example.minicpm_v_demo.harness.rag.RagPromptLogcatPrinter
 import com.example.minicpm_v_demo.harness.rag.RagSource
@@ -53,6 +55,7 @@ import com.example.minicpm_v_demo.harness.attribution.LocalAttributionRewriteSer
 import com.example.minicpm_v_demo.harness.attribution.AgentBPromptFormat
 import com.example.minicpm_v_demo.harness.attribution.AttributionFeatureFlags
 import com.example.minicpm_v_demo.harness.attribution.AttributionModelStore
+import com.example.minicpm_v_demo.harness.attribution.AttributionModelFiles
 import com.example.minicpm_v_demo.harness.data.database.DatabaseTurnLease
 import com.example.minicpm_v_demo.harness.session.ChatSession
 import com.example.minicpm_v_demo.harness.session.ChatSessionStore
@@ -98,6 +101,8 @@ class MainActivity : AppCompatActivity() {
     /** Session-only developer A/B switch; it never changes character data. */
     private var characterKnowledgeGraphEnabled: Boolean = true
     private var generationJob: Job? = null
+    private var activeCompactMessageId: Long? = null
+    private var openingModelSettings = false
     private var attributionWarmupJob: Job? = null
     private var isModelReady = false
     private var hasAutoLoaded = false
@@ -195,6 +200,7 @@ class MainActivity : AppCompatActivity() {
         chatAdapter = ChatAdapter(Markwon.create(this))
         chatAdapter.setOnStopClick {
             harness.cancelGeneration()
+            if (activeCompactMessageId != null) generationJob?.cancel()
         }
         chatAdapter.setOnSourcesClick { message ->
             showSourcesDialog(message.sources)
@@ -258,9 +264,7 @@ class MainActivity : AppCompatActivity() {
         btnCharacter.setOnClickListener { showCharacterDialog() }
         btnRagMode.setOnClickListener { showRagModeDialog() }
         btnClearChat.setOnClickListener { showClearChatDialog() }
-        btnModelManager.setOnClickListener {
-            startActivity(Intent(this, ModelManagerActivity::class.java))
-        }
+        btnModelManager.setOnClickListener { openModelSettings() }
 
         etInput.setOnFocusChangeListener { _, hasFocus ->
             if (hasFocus) {
@@ -405,7 +409,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun enableInput(enable: Boolean) {
-        val allowed = enable && !databaseRebinding
+        val allowed = enable && !databaseRebinding && activeCompactMessageId == null
         etInput.isEnabled = allowed
         btnSend.isEnabled = allowed
     }
@@ -438,7 +442,9 @@ class MainActivity : AppCompatActivity() {
     private fun warmAttributionModelIfNeeded() {
         if (attributionWarmupJob?.isActive == true) return
         val flags = AttributionFeatureFlags(applicationContext)
-        if (!flags.localAgentAEnabled) return
+        if (!flags.localAgentAEnabled &&
+            (currentRagMode != RagMode.CHARACTER_RAG || flags.useLegacyRoleplayRoute)
+        ) return
         val files = AttributionModelStore(applicationContext).getSelectedModelFiles()
         if (!files.llmFile.isFile) return
         val engine = AttributionLlamaEngine.getInstance(applicationContext)
@@ -453,6 +459,13 @@ class MainActivity : AppCompatActivity() {
                 Log.w(TAG, "Agent A warmup failed; turn-time fallback remains available", error)
             }
         }
+    }
+
+    private fun openModelSettings(agentA: Boolean = false) {
+        openingModelSettings = true
+        val intent = Intent(this, ModelManagerActivity::class.java)
+        if (agentA) intent.putExtra(ModelManagerActivity.EXTRA_OPEN_AGENT_A, true)
+        startActivity(intent)
     }
 
     private fun promptDownloadModel() {
@@ -475,10 +488,10 @@ class MainActivity : AppCompatActivity() {
 
     /** 提交输入前获取数据包租约，把本轮使用的角色、模型和会话固定到生成任务中，任务结束后释放租约。 */
     private fun handleUserInput() {
-        if (databaseRebinding) return
+        if (databaseRebinding || activeCompactMessageId != null) return
         val turnStartedAt = System.nanoTime()
-        val userMsg = etInput.text.toString().trim()
-        if (userMsg.isEmpty()) {
+        val rawQuestion = etInput.text.toString()
+        if (rawQuestion.isBlank()) {
             Toast.makeText(this, R.string.toast_empty_input, Toast.LENGTH_SHORT).show()
             return
         }
@@ -492,13 +505,21 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, databaseUnavailableMessage(), Toast.LENGTH_LONG).show()
             return
         }
+        val flags = AttributionFeatureFlags(applicationContext)
         val binding = TurnBinding(
             identity = lease?.identity, mode = currentRagMode, characterId = currentCharacterId,
             storyCutoff = currentStoryCutoff, session = currentSession, store = sessionStore,
             orchestrator = ragOrchestrator, modelId = harness.getSelectedModel().id,
             modelFamily = harness.getSelectedModelSpec().family,
+            compactRoleplay = currentRagMode == RagMode.CHARACTER_RAG && !flags.useLegacyRoleplayRoute,
+            agentAModel = if (currentRagMode == RagMode.CHARACTER_RAG) {
+                AttributionModelStore(applicationContext).getSelectedModelFiles()
+            } else null,
+            agentBPromptFormat = if (isDebuggableBuild()) flags.agentBPromptFormat else AgentBPromptFormat.TEXT,
+            knowledgeGraphEnabled = characterKnowledgeGraphEnabled,
         )
 
+        val userMsg = if (binding.compactRoleplay) rawQuestion else rawQuestion.trim()
         etInput.clearFocus()
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
             .hideSoftInputFromWindow(etInput.windowToken, 0)
@@ -516,6 +537,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val aiMsgId = messageIdCounter++
+        if (binding.compactRoleplay) activeCompactMessageId = aiMsgId
         val traceId = "turn-$aiMsgId-${System.currentTimeMillis()}"
         TurnTimingLogger.event(
             traceId,
@@ -544,11 +566,16 @@ class MainActivity : AppCompatActivity() {
                 "mode=${promptInput.compiled?.mode ?: RagMode.OFF} sources=${promptInput.compiled?.sources?.size ?: 0}",
             )
             val responseStartedAt = System.nanoTime()
-            val outcome = if (promptInput.isCharacterRoleplay) {
-                generateBufferedRoleplay(promptInput, userMsg)
-            } else {
-                generateStreamingResponse(promptInput, aiMsgId)
+            currentCoroutineContext().ensureActive()
+            if (binding.compactRoleplay) ensureCompactBinding(binding)
+            val outcome = when {
+                promptInput.compiled?.compactDelivery == CompactRoleplayDelivery.MissingAgentModel ->
+                    GenerationOutcome(getString(R.string.compact_agent_required))
+                promptInput.isCharacterRoleplay -> generateBufferedRoleplay(promptInput, userMsg, binding)
+                else -> generateStreamingResponse(promptInput, aiMsgId)
             }
+            currentCoroutineContext().ensureActive()
+            if (binding.compactRoleplay) ensureCompactBinding(binding)
             TurnTimingLogger.stage(
                 traceId,
                 "response_pipeline_total",
@@ -586,8 +613,17 @@ class MainActivity : AppCompatActivity() {
                 chatAdapter.setGeneratingDone(aiMsgId)
                 chatAdapter.clearActiveAiMessage()
                 chatAdapter.submitList(messages.toList())
+                if (activeCompactMessageId == aiMsgId) activeCompactMessageId = null
                 enableInput(true)
                 scrollToBottom()
+                if (promptInput.compiled?.compactDelivery == CompactRoleplayDelivery.MissingAgentModel) {
+                    Snackbar.make(recyclerChat, R.string.compact_agent_required, Snackbar.LENGTH_LONG)
+                        .setAction(R.string.compact_configure_agent) { openModelSettings(agentA = true) }
+                        .show()
+                }
+            }
+            if (promptInput.isCharacterRoleplay && outcome.visibleText.isNotEmpty()) {
+                TurnTimingLogger.stage(traceId, "ui_first_visible_text", TurnTimingLogger.elapsedMillis(turnStartedAt))
             }
             TurnTimingLogger.stage(
                 traceId,
@@ -607,7 +643,25 @@ class MainActivity : AppCompatActivity() {
                 }}",
             )
             lease?.close()
+            if (binding.compactRoleplay) lifecycleScope.launch {
+                if (activeCompactMessageId == aiMsgId) {
+                    activeCompactMessageId = null
+                    if (error != null) {
+                        messages.removeAll { it.id == aiMsgId }
+                        chatAdapter.clearActiveAiMessage()
+                        chatAdapter.submitList(messages.toList())
+                        enableInput(isModelReady)
+                    }
+                }
+            }
         }
+    }
+
+    private fun ensureCompactBinding(binding: TurnBinding) {
+        if (binding.identity != boundIdentity || binding.characterId != currentCharacterId ||
+            binding.storyCutoff != currentStoryCutoff || binding.mode != currentRagMode ||
+            binding.modelId != harness.getSelectedModel().id
+        ) throw CancellationException("compact_roleplay_binding_changed")
     }
 
     /** Rebuild every consumer and clear native context before accepting a new bundle's turn. */
@@ -667,6 +721,7 @@ class MainActivity : AppCompatActivity() {
     private suspend fun generateBufferedRoleplay(
         promptInput: HarnessPromptInput,
         userMsg: String,
+        binding: TurnBinding,
     ): GenerationOutcome {
         val coordinator = RoleplayGenerationCoordinator()
         var request = promptInput.request
@@ -678,14 +733,13 @@ class MainActivity : AppCompatActivity() {
                     observeRoleplayAttempt(promptInput, userMsg, rawResult.partialOutput, attempt, null, "failed")
                     Log.e(TAG, "Roleplay generation failed", rawResult.error)
                     return GenerationOutcome(
-                        visibleText = getString(
-                            R.string.generation_failed,
-                            rawResult.error.message ?: rawResult.error::class.java.simpleName,
-                        ),
+                        visibleText = if (rawResult.error is CompactPromptTooLong) {
+                            getString(R.string.compact_prompt_too_long)
+                        } else getString(R.string.generation_failed, rawResult.error.message ?: rawResult.error::class.java.simpleName),
                     )
                 }
                 is RawGenerationResult.Completed -> {
-                    val action = TurnTimingLogger.measure(request.traceId, "output_guard") {
+                    val action = TurnTimingLogger.measure(request?.traceId ?: promptInput.traceId, "output_guard") {
                         coordinator.resolve(
                             attempt,
                             rawResult.rawOutput,
@@ -695,7 +749,8 @@ class MainActivity : AppCompatActivity() {
                             fixedResponse = useFixedResponse,
                             publicProfileReply = promptInput.compiled?.publicProfileReply,
                             referenceTexts = promptInput.compiled?.referenceTexts.orEmpty(),
-                            previousAssistantText = currentSession?.turns?.lastOrNull()?.assistantText,
+                            previousAssistantText = (if (binding.compactRoleplay) binding.session else currentSession)
+                                ?.turns?.lastOrNull()?.assistantText,
                         )
                     }
                     observeRoleplayAttempt(promptInput, userMsg, rawResult.rawOutput, attempt, action, "completed")
@@ -710,6 +765,7 @@ class MainActivity : AppCompatActivity() {
                         )
                         is RoleplayGenerationAction.Retry -> {
                             // The repair request contains only the new prompt and its explicit context.
+                            if (request == null) return GenerationOutcome(RoleplayGenerationCoordinator.DEFAULT_SAFE_FALLBACK)
                             request = request.withRoleplayRepairInstruction(action.ruleIds)
                             useFixedResponse = false
                             Log.i(TAG, "Retrying roleplay generation after rules=${action.ruleIds.joinToString(",")}")
@@ -737,7 +793,7 @@ class MainActivity : AppCompatActivity() {
             if (!firstVisibleTextLogged && currentText.isNotEmpty()) {
                 firstVisibleTextLogged = true
                 TurnTimingLogger.stage(
-                    promptInput.request.traceId,
+                    promptInput.traceId,
                     "ui_first_visible_text",
                     TurnTimingLogger.elapsedMillis(streamingStartedAt),
                 )
@@ -785,7 +841,7 @@ class MainActivity : AppCompatActivity() {
 
     /** 统一收集模型流和固定回应。协程取消向上透传，生成异常则连同已收集文本返回。 */
     private suspend fun collectRawResponse(
-        request: HarnessChatRequest,
+        request: HarnessChatRequest?,
         predictLength: Int,
         fixedResponse: String?,
         useFixedResponse: Boolean,
@@ -795,7 +851,7 @@ class MainActivity : AppCompatActivity() {
         val responseFlow: Flow<String> = if (useFixedResponse && fixedResponse != null) {
             flowOf(fixedResponse)
         } else {
-            harness.sendChatPrompt(request, predictLength)
+            harness.sendChatPrompt(checkNotNull(request), predictLength)
         }
         return try {
             responseFlow.collect { token ->
@@ -836,7 +892,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 依据回合绑定选择普通聊天或 RAG 路径，并将编译结果转换为后端请求。 */
-    private fun compilePromptForHarness(
+    private suspend fun compilePromptForHarness(
         userMsg: String,
         binding: TurnBinding,
         traceId: String,
@@ -860,23 +916,28 @@ class MainActivity : AppCompatActivity() {
                     datasetIdentity = requireNotNull(binding.identity),
                 )
             }
-            val compiled = orchestrator.compile(
-                userInput = userMsg,
-                mode = binding.mode,
-                characterId = binding.characterId,
-                storyCutoff = binding.storyCutoff,
-                conversationSession = binding.session?.takeIf {
-                    it.datasetId == binding.identity?.datasetId && it.datasetFingerprint == binding.identity?.fingerprint &&
-                        it.characterPackId == binding.identity?.datasetId && it.characterId == binding.characterId &&
-                        it.storyCutoff == binding.storyCutoff
-                },
-                knowledgeGraphEnabled = characterKnowledgeGraphEnabled,
-                followUpTarget = followUpTarget,
-                modelFamily = binding.modelFamily,
-                agentBPromptFormat = if (isDebuggableBuild()) AttributionFeatureFlags(applicationContext).agentBPromptFormat
-                    else AgentBPromptFormat.TEXT,
-                traceId = traceId,
-            )
+            val conversationSession = binding.session?.takeIf {
+                it.datasetId == binding.identity?.datasetId && it.datasetFingerprint == binding.identity?.fingerprint &&
+                    it.characterPackId == binding.identity?.datasetId && it.characterId == binding.characterId &&
+                    it.storyCutoff == binding.storyCutoff
+            }
+            val compiled = if (binding.compactRoleplay) {
+                orchestrator.compileCompact(
+                    userInput = userMsg, characterId = binding.characterId, storyCutoff = binding.storyCutoff,
+                    conversationSession = conversationSession, knowledgeGraphEnabled = binding.knowledgeGraphEnabled,
+                    followUpTarget = followUpTarget, modelFamily = binding.modelFamily, modelFiles = binding.agentAModel,
+                    binding = listOf(binding.identity, binding.characterId, binding.storyCutoff,
+                        binding.session?.sessionId, binding.modelId).joinToString("\u0000"),
+                    traceId = traceId,
+                )
+            } else {
+                orchestrator.compile(
+                    userInput = userMsg, mode = binding.mode, characterId = binding.characterId,
+                    storyCutoff = binding.storyCutoff, conversationSession = conversationSession,
+                    knowledgeGraphEnabled = binding.knowledgeGraphEnabled, followUpTarget = followUpTarget,
+                    modelFamily = binding.modelFamily, agentBPromptFormat = binding.agentBPromptFormat, traceId = traceId,
+                )
+            }
             val characterDebug = compiled.characterDebug as? CharacterPromptDebug
             Log.d(
                 TAG,
@@ -934,6 +995,7 @@ class MainActivity : AppCompatActivity() {
                 .onFailure { error -> Log.w(TAG, "Failed to append content-free RAG trace", error) }
             compiled
         }.getOrElse { error ->
+            if (error is CancellationException) throw error
             Log.e(TAG, "Database prompt compilation failed", error)
             return HarnessPromptInput(HarnessChatRequest(userPrompt = userMsg, traceId = traceId), null,
                 fixedResponse = getString(R.string.database_compile_failed))
@@ -969,7 +1031,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             null
         }
-        val answerabilityDecision = if (compiled.mode == RagMode.CHARACTER_RAG) {
+        val answerabilityDecision = if (compiled.mode == RagMode.CHARACTER_RAG && compiled.compactDelivery == null) {
             RoleplayAnswerabilityGate.evaluate(compiled.characterDebug as? CharacterPromptDebug, userMsg)
         } else {
             RoleplayAnswerabilityDecision.Allow
@@ -977,7 +1039,8 @@ class MainActivity : AppCompatActivity() {
         val fixedResponse = when (answerabilityDecision) {
             is RoleplayAnswerabilityDecision.BlockFutureFact -> answerabilityDecision.visibleResponse
             is RoleplayAnswerabilityDecision.BlockUnknownFact -> answerabilityDecision.visibleResponse
-            RoleplayAnswerabilityDecision.Allow -> compiled.authoritativeReply
+            RoleplayAnswerabilityDecision.Allow -> (compiled.compactDelivery as? CompactRoleplayDelivery.Fixed)?.text
+                ?: compiled.authoritativeReply
         }
         if (compiled.mode == RagMode.CHARACTER_RAG) {
             Log.i(TAG, "RAG_GATE querySha=${compiled.turnTrace.queryFingerprint} " +
@@ -987,13 +1050,15 @@ class MainActivity : AppCompatActivity() {
             Log.i(TAG, "Character answerability gate=${answerabilityDecision.javaClass.simpleName} character=${binding.characterId}")
         }
         return HarnessPromptInput(
-            request = HarnessChatRequest(
-                systemPrompt = compiled.rendered.splitPrompt.systemPrompt,
+            request = if (compiled.rendered.messages.isEmpty()) null else HarnessChatRequest(
+                systemPrompt = compiled.rendered.splitPrompt.systemPrompt.ifEmpty { null },
                 userPrompt = compiled.rendered.splitPrompt.userPrompt,
                 observationId = roleplayObservationContext?.observationId,
                 traceId = traceId,
+                compactRoleplay = compiled.compactDelivery == CompactRoleplayDelivery.Generate,
             ),
             compiled = compiled,
+            traceId = traceId,
             roleplayObservationContext = roleplayObservationContext,
             roleplayIdentity = roleplayIdentity,
             fixedResponse = fixedResponse,
@@ -1005,6 +1070,13 @@ class MainActivity : AppCompatActivity() {
         applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
     private fun HarnessChatRequest.withRoleplayRepairInstruction(ruleIds: List<String>): HarnessChatRequest {
+        if (compactRoleplay) {
+            return copy(
+                userPrompt = "$userPrompt\n本轮修复要求｜${RoleplayGenerationCoordinator.repairInstruction(ruleIds).replace('\n', ' ')}",
+                observationId = observationId?.let { "$it-retry" },
+                traceId = traceId?.let { "$it-retry" },
+            )
+        }
         val repairedSystemPrompt = listOfNotNull(systemPrompt?.trim()?.takeIf(String::isNotEmpty))
             .plus(RoleplayGenerationCoordinator.repairInstruction(ruleIds))
             .joinToString("\n\n")
@@ -1080,6 +1152,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 currentRagMode = modes[which]
                 updateRagModeButton()
+                if (currentRagMode == RagMode.CHARACTER_RAG && isModelReady) warmAttributionModelIfNeeded()
                 Toast.makeText(
                     this,
                     getString(R.string.rag_mode_changed, labels[which]),
@@ -1227,13 +1300,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private data class HarnessPromptInput(
-        val request: HarnessChatRequest,
+        val request: HarnessChatRequest?,
         val compiled: CompiledAndroidPrompt?,
         val roleplayObservationContext: RoleplayObservationContext? = null,
         val roleplayIdentity: RoleplayCharacterIdentity? = null,
         /** Non-null only for a matched graph fact unavailable at this cutoff. */
         val fixedResponse: String? = null,
         val debugTrace: String? = null,
+        val traceId: String? = request?.traceId,
     ) {
         val predictLength: Int
             get() = when (compiled?.mode) {
@@ -1243,7 +1317,7 @@ class MainActivity : AppCompatActivity() {
             }
 
         val debugPrompt: String?
-            get() = compiled?.renderedPrompt
+            get() = compiled?.renderedPrompt?.takeIf(String::isNotEmpty)
 
         val isCharacterRoleplay: Boolean
             get() = compiled?.mode == RagMode.CHARACTER_RAG
@@ -1260,6 +1334,10 @@ class MainActivity : AppCompatActivity() {
         val orchestrator: AndroidRagOrchestrator?,
         val modelId: String,
         val modelFamily: HarnessModelFamily,
+        val compactRoleplay: Boolean,
+        val agentAModel: AttributionModelFiles?,
+        val agentBPromptFormat: AgentBPromptFormat,
+        val knowledgeGraphEnabled: Boolean,
     )
 
     private data class GenerationOutcome(
@@ -1291,6 +1369,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        openingModelSettings = false
         val currentTag = LocaleManager.currentLanguage(this).tag
         if (createdWithLocale != null && createdWithLocale != currentTag) {
             isLocaleRestart = true
@@ -1313,7 +1392,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun reloadAfterModelSwitch() {
         enableInput(false)
+        harness.cancelGeneration()
         lifecycleScope.launch(Dispatchers.IO) {
+            generationJob?.cancelAndJoin()
             try {
                 if (harness.state.value is LlamaState.ModelReady) {
                     harness.unloadModel()
@@ -1331,8 +1412,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
-        if (generationJob?.isActive == true) harness.cancelGeneration()
-        generationJob?.cancel()
+        if (!openingModelSettings) {
+            if (generationJob?.isActive == true) harness.cancelGeneration()
+            generationJob?.cancel()
+        }
         super.onStop()
     }
 

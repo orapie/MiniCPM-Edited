@@ -40,6 +40,7 @@ object AssetBootstrapper {
         val programAssets = listOf(
             "prompts/roleplay_system.prompt",
             "prompts/final_prompt_rewriter_system.prompt",
+            "prompts/compact_roleplay_system.prompt",
         )
         programAssets.forEach { relative ->
             val target = File(context.filesDir, "program/$relative")

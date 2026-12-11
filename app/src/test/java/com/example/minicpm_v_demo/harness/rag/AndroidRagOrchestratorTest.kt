@@ -2,6 +2,9 @@ package com.example.minicpm_v_demo.harness.rag
 
 import com.example.minicpm_v_demo.harness.HarnessModelFamily
 import com.example.minicpm_v_demo.harness.attribution.AgentBPromptFormat
+import com.example.minicpm_v_demo.harness.attribution.CompactAgentResult
+import com.example.minicpm_v_demo.harness.attribution.CompactRoleplayService
+import kotlinx.coroutines.runBlocking
 import com.example.minicpm_v_demo.harness.attribution.EvidenceRelation
 import com.example.minicpm_v_demo.harness.attribution.FakeFinalPromptRewriteService
 import com.example.minicpm_v_demo.harness.attribution.FinalPromptDraft
@@ -13,6 +16,7 @@ import com.example.minicpm_v_demo.harness.attribution.RawPromptPackage
 import com.example.minicpm_v_demo.harness.attribution.ReferenceAttribution
 import com.example.minicpm_v_demo.harness.attribution.ReferenceDisposition
 import com.example.minicpm_v_demo.harness.character.CharacterPromptDebug
+import com.example.minicpm_v_demo.harness.character.CharacterPromptCompiler
 import com.example.minicpm_v_demo.harness.character.CharacterFollowUpTarget
 import com.example.minicpm_v_demo.harness.data.database.DatabaseBundleHandle
 import com.example.minicpm_v_demo.harness.rag.VectorRetrievalFeatureFlags
@@ -144,12 +148,139 @@ class AndroidRagOrchestratorTest {
         assertTrue((user["relationshipContext"] as String).contains(fact))
     }
 
+    @Test fun compactKeepsFixedRepliesAheadOfAgentAndBackend() = runBlocking {
+        var calls = 0
+        orchestrator(compactService = CompactRoleplayService {
+            calls++
+            CompactAgentResult.Failed("unexpected")
+        }).use { instance ->
+            val fixed = instance.compact("你是谁？")
+            assertTrue(fixed.compactDelivery is CompactRoleplayDelivery.Fixed)
+            assertEquals(0, fixed.attributionTrace?.agentCallCount)
+            assertTrue(fixed.rendered.messages.isEmpty())
+            assertTrue(fixed.stageLogs.none { it.stage == RagPromptStage.BACKEND_REQUEST })
+            val future = instance.compact("叶文洁提出的宇宙社会学公理是什么？")
+            assertEquals("future_fact", (future.compactDelivery as CompactRoleplayDelivery.Fixed).reason)
+            assertTrue(future.rendered.messages.isEmpty())
+            assertEquals(0, calls)
+        }
+    }
+
+    @Test fun compactCallsAgentAndKeepsTheSameRolePrefixAcrossTopics() = runBlocking {
+        val candidateCounts = mutableListOf<Int>()
+        orchestrator(
+            flags = VectorRetrievalFeatureFlags(alwaysOnVectorRetrieval = false),
+            compactService = CompactRoleplayService { request ->
+            candidateCounts += request.input.evidence.size
+            val ids = if (request.input.evidence.isEmpty()) "[]" else "[\"E1\"]"
+            CompactAgentResult.Output(
+                "{\"evidence\":$ids,\"attribution\":[],\"referent\":[]}",
+                "fixture", request.input.fingerprint,
+            )
+        }).use { instance ->
+            val greetingQuestion = "你好。"
+            val greeting = instance.compact(greetingQuestion, "zhang_beihai", "evt-125")
+            val question = "你以前做过什么工作，又怎么看待责任？"
+            val evidence = instance.compact(question, "zhang_beihai", "evt-125")
+            val anotherRole = instance.compact(greetingQuestion)
+            val legacyGreeting = instance.compile(greetingQuestion, RagMode.CHARACTER_RAG, "zhang_beihai", "evt-125")
+            for (turn in listOf(greeting, evidence, anotherRole)) {
+                assertEquals(CompactRoleplayDelivery.Generate, turn.compactDelivery)
+                assertEquals(1, turn.attributionTrace?.agentCallCount)
+                assertEquals("success", turn.attributionTrace?.status)
+                assertEquals(listOf("system", "user"), turn.rendered.messages.map { it.role })
+                assertEquals(turn.rendered.splitPrompt.systemPrompt,
+                    turn.stageLogs.single { it.stage == RagPromptStage.BACKEND_REQUEST }.snapshot?.systemPrompt)
+                assertFalse(turn.rendered.splitPrompt.userPrompt.contains("角色与口吻"))
+            }
+            val roleSystem = greeting.rendered.splitPrompt.systemPrompt
+            assertEquals(legacyGreeting.rendered.splitPrompt.systemPrompt, roleSystem)
+            assertEquals(roleSystem, evidence.rendered.splitPrompt.systemPrompt)
+            assertTrue(roleSystem.contains("你就是章北海"))
+            assertTrue(roleSystem.contains("用第一人称"))
+            assertNotEquals(roleSystem, anotherRole.rendered.splitPrompt.systemPrompt)
+            assertTrue(anotherRole.rendered.splitPrompt.systemPrompt.contains("你就是罗辑"))
+            assertEquals(3, candidateCounts.size)
+            assertEquals("Greeting fixture must have no candidates: $candidateCounts", 0, candidateCounts.first())
+            assertTrue("Compound query must retain its card evidence: $candidateCounts", candidateCounts[1] > 0)
+            assertTrue(evidence.rendered.splitPrompt.userPrompt.contains(question))
+            assertEquals(1, evidence.referenceTexts.size)
+        }
+    }
+
+    @Test fun invalidCompactAgentOutputRetainsRoleSystemAndMissingModelDoesNotGenerate() = runBlocking {
+        orchestrator(compactService = CompactRoleplayService { request ->
+            CompactAgentResult.Output(
+                "{\"evidence\":[\"E99\"],\"attribution\":[],\"referent\":[]}",
+                "fixture", request.input.fingerprint,
+            )
+        }).use { instance ->
+            val failed = instance.compact("你好。")
+            assertEquals("compact_invalid_output", failed.attributionTrace?.reason)
+            assertEquals(CompactRoleplayDelivery.Generate, failed.compactDelivery)
+            assertEquals(listOf("system", "user"), failed.rendered.messages.map { it.role })
+            assertTrue(failed.rendered.splitPrompt.systemPrompt.contains("你就是罗辑"))
+            assertTrue(failed.sources.isEmpty())
+        }
+        orchestrator(compactService = CompactRoleplayService { CompactAgentResult.MissingModel }).use { instance ->
+            val missing = instance.compact("你好。")
+            assertEquals(CompactRoleplayDelivery.MissingAgentModel, missing.compactDelivery)
+            assertTrue(missing.rendered.messages.isEmpty())
+        }
+    }
+
+    @Test fun compactSentenceGroupKeepsOriginalSourceAndReportsDeliveredSpan() = runBlocking {
+        val bundle = DatabaseBundleHandle(DatabaseBundleValidator.validate(databaseTestSource()))
+        val prompt = File(bundle.paths.rootDir.parentFile, "app/src/main/assets/prompts/roleplay_system.prompt")
+        val question = "北辰号为什么停航？"
+        val answer = "北辰号因左舷进水而停航。"
+        val chunk = RagChunk(
+            "ship-fixture", "仓库大门刚上锁。$answer", "database/${bundle.manifest.paths.getValue("v2_database")}",
+            1, 2, mapOf("dataset_id" to bundle.manifest.datasetId, "record_kind" to "scene_candidate",
+                "claim_id" to bundle.validated.candidateFactIds.first()),
+        )
+        val encoder = HashEmbeddingModel()
+        val index = VectorIndex(listOf(IndexedChunk(chunk, encoder.embed(listOf(question)).single())))
+        AndroidRagOrchestrator(
+            RagSearchService(index, encoder), CharacterPromptCompiler.fromBundle(bundle, prompt), databaseBundle = bundle,
+            compactService = CompactRoleplayService { request ->
+                val candidate = request.input.candidates.single { it.evidence.sourceId == chunk.id }
+                assertEquals(2, candidate.sentenceGroups.size)
+                CompactAgentResult.Output(
+                    """{"evidence":["${candidate.groupId(1)}"],"attribution":[],"referent":[]}""",
+                    "fixture", request.input.fingerprint,
+                )
+            }, compactSystemPrompt = "fixture",
+        ).use { instance ->
+            val result = instance.compact(question)
+            assertEquals(listOf(answer), result.referenceTexts)
+            assertEquals(chunk.sourcePath, result.sources.single().source)
+            assertTrue(answer in result.rendered.splitPrompt.userPrompt)
+            assertFalse("仓库" in result.rendered.splitPrompt.userPrompt)
+            val decision = result.contextDecisions.single { it.chunkId == chunk.id }
+            assertEquals("compact_sentence_groups", decision.reason)
+            assertEquals(answer.length, decision.selectedChars)
+            assertEquals(listOf(chunk.text.indexOf(answer) to chunk.text.length), decision.selectedChunkSpans)
+        }
+    }
+
+    private suspend fun AndroidRagOrchestrator.compact(
+        question: String, characterId: String = "luo_ji", cutoff: String = "evt-001",
+    ) = compileCompact(
+        userInput = question, characterId = characterId, storyCutoff = cutoff, conversationSession = null,
+        knowledgeGraphEnabled = true, followUpTarget = null, modelFamily = HarnessModelFamily.QWEN,
+        modelFiles = null, binding = "fixture", traceId = "unit",
+    )
+
     private fun orchestrator(
         rewriteService: FinalPromptRewriteService = NoopFinalPromptRewriteService,
+        compactService: CompactRoleplayService? = null,
+        flags: VectorRetrievalFeatureFlags = VectorRetrievalFeatureFlags(),
     ): AndroidRagOrchestrator {
         val repo = if (File("settings.gradle.kts").isFile) File(".") else File("..")
         return AndroidRagOrchestrator.fromBundle(DatabaseBundleHandle(DatabaseBundleValidator.validate(databaseTestSource())),
-            File(repo, "app/src/main/assets/prompts/roleplay_system.prompt"), finalPromptRewriteService = rewriteService)
+            File(repo, "app/src/main/assets/prompts/roleplay_system.prompt"), flags, finalPromptRewriteService = rewriteService,
+            compactService = compactService)
     }
 
     @Test fun offAndCurrentDatabaseRagModesHaveExpectedBoundaries() {

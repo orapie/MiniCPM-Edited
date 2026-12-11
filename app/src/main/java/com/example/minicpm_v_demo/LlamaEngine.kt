@@ -44,7 +44,10 @@ sealed class LlamaState {
     data class Error(val exception: Exception) : LlamaState()
 }
 
+internal class CompactPromptTooLong : IllegalArgumentException("compact_prompt_context_limit")
+
 /** 管理主聊天模型的 JNI 生命周期。加载、预填充和生成在专用协程调度器执行，状态变化供界面订阅。 */
+
 class LlamaEngine private constructor(
     private val context: Context,
     private val nativeLibDir: String
@@ -329,6 +332,9 @@ class LlamaEngine private constructor(
 
     @Volatile
     private var _readyForSystemPrompt = false
+    // Compact roleplay is turn-scoped. Ordinary chat can keep its own native
+    // history, but must start clean when following this structured route.
+    private var compactRoleplayContext = false
 
     private external fun init(nativeLibDir: String)
     private external fun load(modelPath: String): Int
@@ -343,13 +349,19 @@ class LlamaEngine private constructor(
     private external fun processSystemPrompt(systemPrompt: String): Int
     private external fun processUserPrompt(userPrompt: String, predictLength: Int): Int
     private external fun generateNextToken(): String?
+    private external fun processBoundedUserPrompt(userPrompt: String, predictLength: Int): Int
     private external fun fullReset()
     private external fun systemPromptTokenCount(): Int
     /** Returns [reused tokens, evaluated tokens, reset ms, prefill ms], or null to rebuild. */
     private external fun tryReuseSystemPrompt(prompt: String): LongArray?
     private external fun userPromptTokenCount(): Int
     /** Returns [system tokens, reused user tokens, evaluated user tokens, reset ms, user ms]. */
-    private external fun tryReuseStructuredPrompt(systemPrompt: String, userPrompt: String, predictLength: Int): LongArray?
+    private external fun tryReuseStructuredPrompt(
+        systemPrompt: String,
+        userPrompt: String,
+        predictLength: Int,
+        reserveOutputSpace: Boolean,
+    ): LongArray?
     private external fun nativeCancelGeneration()
     private external fun unload()
     private external fun shutdown()
@@ -390,6 +402,7 @@ class LlamaEngine private constructor(
 
                 Log.i(TAG, "Loading model... \n$pathToModel")
                 _readyForSystemPrompt = false
+                compactRoleplayContext = false
                 _state.value = LlamaState.LoadingModel
                 load(pathToModel).let {
                     if (it != 0) throw RuntimeException("Failed to load model (code: $it)")
@@ -421,7 +434,9 @@ class LlamaEngine private constructor(
 
     /** Reuses the system prompt's longest compatible KV prefix, rebuilding when unavailable. */
     suspend fun prepareSystemPrompt(prompt: String): SystemPromptPreparation =
-        withContext(llamaDispatcher) { prepareSystemPromptLocked(prompt) }
+        withContext(llamaDispatcher) {
+            prepareSystemPromptLocked(prompt).also { compactRoleplayContext = false }
+        }
 
     private fun prepareSystemPromptLocked(prompt: String): SystemPromptPreparation {
         require(prompt.isNotBlank()) { "Cannot process empty system prompt!" }
@@ -512,6 +527,7 @@ class LlamaEngine private constructor(
             }
             fullReset()
             _readyForSystemPrompt = true
+            compactRoleplayContext = false
             Log.i(TAG, "Context reset - KV cache cleared and allocation reused for the next conversation")
         }
 
@@ -527,7 +543,8 @@ class LlamaEngine private constructor(
         predictLength: Int,
         preflightStartedAt: Long,
     ): Flow<String> = generatePrompt(
-        request.userPrompt, predictLength, request.traceId, checkNotNull(request.systemPrompt), preflightStartedAt,
+        request.userPrompt, predictLength, request.traceId, checkNotNull(request.systemPrompt),
+        preflightStartedAt, compactRoleplay = request.compactRoleplay,
     )
 
     private data class UserPromptReuse(val reusedTokens: Long, val prefilledTokens: Long, val prefillMillis: Long)
@@ -537,11 +554,12 @@ class LlamaEngine private constructor(
         userPrompt: String,
         predictLength: Int,
         traceId: String?,
+        reserveOutputSpace: Boolean,
     ): UserPromptReuse? {
         val startedAt = System.nanoTime()
         if (!_readyForSystemPrompt) {
             _state.value = LlamaState.ProcessingUserPrompt
-            val reuse = tryReuseStructuredPrompt(systemPrompt, userPrompt, predictLength)
+            val reuse = tryReuseStructuredPrompt(systemPrompt, userPrompt, predictLength, reserveOutputSpace)
             if (reuse != null) {
                 val (systemTokens, reusedTokens, prefilledTokens, resetMillis, prefillMillis) = reuse
                 SystemPromptPreparation(true, resetMillis, 0, systemTokens.toInt(), 0)
@@ -562,6 +580,7 @@ class LlamaEngine private constructor(
         traceId: String?,
         systemPrompt: String? = null,
         preflightStartedAt: Long = 0,
+        compactRoleplay: Boolean = false,
     ): Flow<String> = flow {
         require(message.isNotEmpty()) { "User prompt must not be empty!" }
         check(_state.value is LlamaState.ModelReady) {
@@ -570,7 +589,19 @@ class LlamaEngine private constructor(
 
         try {
             _cancelGeneration = false
-            val reuse = systemPrompt?.let { prepareStructuredPromptLocked(it, message, predictLength, traceId) }
+            if (systemPrompt == null && compactRoleplayContext) {
+                val resetStartedAt = System.nanoTime()
+                fullReset()
+                _readyForSystemPrompt = true
+                TurnTimingLogger.stage(
+                    traceId, "model_b_context_reset", elapsedMillis(resetStartedAt), "leaving_compact_roleplay=true",
+                )
+            }
+            if (compactRoleplay) compactRoleplayContext = true
+            val reuse = systemPrompt?.let {
+                prepareStructuredPromptLocked(it, message, predictLength, traceId, compactRoleplay)
+            }
+            compactRoleplayContext = compactRoleplay
             val startedAt = System.nanoTime() - (reuse?.prefillMillis ?: 0L) * 1_000_000L
             if (systemPrompt != null) {
                 TurnTimingLogger.stage(traceId, "model_b_preflight_total", (startedAt - preflightStartedAt) / 1_000_000L)
@@ -582,7 +613,10 @@ class LlamaEngine private constructor(
             _readyForSystemPrompt = false
             if (reuse == null) {
                 _state.value = LlamaState.ProcessingUserPrompt
-                processUserPrompt(message, predictLength).let { result ->
+                val status = if (compactRoleplay) processBoundedUserPrompt(message, predictLength)
+                    else processUserPrompt(message, predictLength)
+                if (status == 4 && compactRoleplay) throw CompactPromptTooLong()
+                status.let { result ->
                     if (result != 0) {
                         Log.e(TAG, "Failed to process user prompt: $result")
                         throw RuntimeException("Failed to process user prompt: $result")

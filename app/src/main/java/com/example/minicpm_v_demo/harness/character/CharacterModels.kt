@@ -34,6 +34,8 @@ data class RuntimeContext(
 
 data class CompiledCharacterPrompt(
     val messages: List<HarnessChatMessage>,
+    /** The legacy template before injecting turn-specific knowledge or modifying its identity instruction. */
+    val stableRoleSystemPrompt: String,
     val debug: CharacterPromptDebug,
     /** Raw-text, in-memory only snapshots for Debug Logcat. Never persist these. */
     val stageLogs: List<RagPromptStageLog> = emptyList(),
@@ -41,7 +43,10 @@ data class CompiledCharacterPrompt(
     /** Reviewed card/state answer that may bypass model generation entirely. */
     val authoritativeReply: String? = null,
     val relationshipFacts: List<CharacterRelationship> = emptyList(),
+    val evidence: List<CharacterPromptEvidence> = emptyList(),
 )
+
+data class CharacterPromptEvidence(val id: String, val kind: String, val text: String)
 
 /** 记录角色检索、授权和段落预算的编译结果，供日志、后续追问和可回答性判断读取。 */
 data class CharacterPromptDebug(

@@ -141,4 +141,8 @@
     <plurals name="download_active_count">
         <item quantity="other">正在下载 %d 个模型</item>
     </plurals>
+    <string name="settings_legacy_roleplay_route">使用旧版角色对话路由</string>
+    <string name="compact_agent_required">新版角色对话需要已下载的模型 A。请在设置中选择或下载。</string>
+    <string name="compact_configure_agent">配置模型 A</string>
+    <string name="compact_prompt_too_long">本轮内容超出模型上下文容量，请缩短问题后重试。</string>
 </resources>

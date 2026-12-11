@@ -431,6 +431,8 @@ data class AttributionRewriteTrace(
     val finalPromptSchemaVersion: Int? = null,
     val formatFallbackReason: String? = null,
     val materializationElapsedMs: Long? = null,
+    val route: String = "legacy",
+    val agentCallCount: Int? = null,
 )
 
 /** The runtime adapter is local-only; Phase 2 ships the safe Noop implementation. */

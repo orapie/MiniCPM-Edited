@@ -594,7 +594,7 @@ Java_com_example_minicpm_1v_1demo_LlamaEngine_userPromptTokenCount(JNIEnv *, job
 
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_com_example_minicpm_1v_1demo_LlamaEngine_tryReuseStructuredPrompt(
-        JNIEnv *env, jobject, jstring jsystem, jstring juser, jint n_predict) {
+        JNIEnv *env, jobject, jstring jsystem, jstring juser, jint n_predict, jboolean reserve_output_space) {
     const auto started_at = SteadyClock::now();
     if (user_prompt_tokens.empty() || !has_cached_system_prefix() ||
         !supports_partial_prefix_reuse() ||
@@ -625,7 +625,10 @@ Java_com_example_minicpm_1v_1demo_LlamaEngine_tryReuseStructuredPrompt(
     if (!formatted) return nullptr;
     apply_thinking_mode_to_generation_prompt(*formatted);
     auto tokens = common_tokenize(g_context, *formatted, false, true);
-    if (tokens.empty() || system_prompt_position + tokens.size() >= DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM) {
+    const auto input_size = system_prompt_position + static_cast<llama_pos>(tokens.size());
+    const auto context_limit = DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM;
+    if (tokens.empty() || input_size >= context_limit ||
+        (reserve_output_space && (n_predict <= 0 || input_size >= context_limit - n_predict))) {
         return nullptr;
     }
 
@@ -686,14 +689,7 @@ Java_com_example_minicpm_1v_1demo_LlamaEngine_nativeCancelGeneration(JNIEnv *, j
 #endif
 }
 
-extern "C"
-JNIEXPORT jint JNICALL
-Java_com_example_minicpm_1v_1demo_LlamaEngine_processUserPrompt(
-        JNIEnv *env,
-        jobject /*unused*/,
-        jstring juser_prompt,
-        jint n_predict
-) {
+static jint process_user_prompt(JNIEnv *env, jstring juser_prompt, jint n_predict, bool reserve_output_space) {
     const auto started_at = SteadyClock::now();
     reset_short_term_states();
 #if !defined(ATTRIBUTION_RUNTIME)
@@ -719,6 +715,12 @@ Java_com_example_minicpm_1v_1demo_LlamaEngine_processUserPrompt(
     auto user_tokens = common_tokenize(g_context, *formatted, current_position == 0, true);
     const int user_prompt_size = (int) user_tokens.size();
     const int max_batch_size = DEFAULT_CONTEXT_SIZE - OVERFLOW_HEADROOM;
+    if (reserve_output_space &&
+        (n_predict <= 0 || current_position + user_prompt_size >= max_batch_size - n_predict)) {
+        LOGw("%s: Structured prompt exceeds context with generation reserve: position=%d, user_tokens=%d",
+             __func__, current_position, user_prompt_size);
+        return 4;
+    }
     if (deferred_system && user_prompt_size >= max_batch_size) {
         LOGe("%s: Combined system/user prompt too long: %d tokens", __func__, user_prompt_size);
         return 1;
@@ -755,6 +757,22 @@ Java_com_example_minicpm_1v_1demo_LlamaEngine_processUserPrompt(
 #endif
     return 0;
 }
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_example_minicpm_1v_1demo_LlamaEngine_processUserPrompt(
+        JNIEnv *env, jobject, jstring prompt, jint n_predict) {
+    return process_user_prompt(env, prompt, n_predict, false);
+}
+
+#if !defined(ATTRIBUTION_RUNTIME)
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_example_minicpm_1v_1demo_LlamaEngine_processBoundedUserPrompt(
+        JNIEnv *env, jobject, jstring prompt, jint n_predict) {
+    return process_user_prompt(env, prompt, n_predict, true);
+}
+#endif
 
 extern "C"
 JNIEXPORT jint JNICALL

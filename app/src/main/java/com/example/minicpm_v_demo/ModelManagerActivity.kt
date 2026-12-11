@@ -116,9 +116,18 @@ class ModelManagerActivity : AppCompatActivity() {
         attributionFeatureFlags = AttributionFeatureFlags(applicationContext)
         pendingDownloadIds.addAll(savedInstanceState?.getStringArrayList(PENDING_DOWNLOAD_IDS).orEmpty())
 
-        setupTabs(savedInstanceState?.getInt(SELECTED_TAB) ?: 0)
+        setupTabs(savedInstanceState?.getInt(SELECTED_TAB)
+            ?: if (intent.getBooleanExtra(EXTRA_OPEN_AGENT_A, false)) 1 else 0)
         setupModelList()
         setupAttributionControls()
+        findViewById<com.google.android.material.materialswitch.MaterialSwitch>(R.id.switch_legacy_roleplay).apply {
+            isChecked = attributionFeatureFlags.useLegacyRoleplayRoute
+            setOnCheckedChangeListener { _, enabled ->
+                attributionFeatureFlags.setUseLegacyRoleplayRoute(enabled)
+                updateAttributionControls()
+                if (attributionFeatureFlags.roleplayUsesAgentA) warmAttributionModelIfNeeded()
+            }
+        }
         updateLoadButtonState()
         observeEngineState()
         observeDownloadStatus()
@@ -166,7 +175,7 @@ class ModelManagerActivity : AppCompatActivity() {
         agentAAdapter = ModelAdapter(models, attributionModelStore.getSelectedEntry().model.id) { model ->
             attributionModelStore.setSelectedModel(model.id)
             updateAttributionControls()
-            if (attributionFeatureFlags.localAgentAEnabled) {
+            if (attributionFeatureFlags.roleplayUsesAgentA) {
                 warmAttributionModelIfNeeded()
             } else {
                 unloadAttributionModel()
@@ -232,12 +241,9 @@ class ModelManagerActivity : AppCompatActivity() {
         }
         updateButtons(agentA, exists, loaded, files.entry.model.id, fileActionRunning)
 
-        if (!exists && attributionFeatureFlags.localAgentAEnabled) {
-            attributionFeatureFlags.setLocalAgentAEnabled(false)
-        }
-        switchDoubleAgent.isEnabled = exists && !fileActionRunning
+        switchDoubleAgent.isEnabled = attributionFeatureFlags.useLegacyRoleplayRoute && exists && !fileActionRunning
         updatingAttributionControls = true
-        switchDoubleAgent.isChecked = exists && attributionFeatureFlags.localAgentAEnabled
+        switchDoubleAgent.isChecked = attributionFeatureFlags.localAgentAEnabled
         updatingAttributionControls = false
     }
 
@@ -573,6 +579,7 @@ class ModelManagerActivity : AppCompatActivity() {
     }
 
     companion object {
+        const val EXTRA_OPEN_AGENT_A = "open_agent_a"
         private const val PENDING_DOWNLOAD_IDS = "pending_download_ids"
         private const val SELECTED_TAB = "selected_tab"
         private val TAG = ModelManagerActivity::class.java.simpleName

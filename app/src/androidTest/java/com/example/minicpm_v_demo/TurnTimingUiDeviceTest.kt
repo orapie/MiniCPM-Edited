@@ -5,6 +5,7 @@ import android.util.Log
 import android.widget.EditText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.minicpm_v_demo.harness.attribution.AttributionFeatureFlags
 import com.example.minicpm_v_demo.harness.rag.RagMode
 import com.example.minicpm_v_demo.harness.session.ChatSessionStore
 import org.junit.Assert.assertTrue
@@ -17,6 +18,20 @@ class TurnTimingUiDeviceTest {
     @Test
     fun submitChineseCharacterRagSuite() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val route = InstrumentationRegistry.getArguments().getString("roleplayRoute") ?: "legacy"
+        require(route == "legacy" || route == "compact") { "roleplayRoute must be legacy or compact" }
+        val flags = AttributionFeatureFlags(context)
+        val previous = flags.useLegacyRoleplayRoute
+        flags.setUseLegacyRoleplayRoute(route == "legacy")
+        try {
+            submitSuite(instrumentation, route)
+        } finally {
+            flags.setUseLegacyRoleplayRoute(previous)
+        }
+    }
+
+    private fun submitSuite(instrumentation: android.app.Instrumentation, route: String) {
         val context = instrumentation.targetContext
         val intent = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -35,8 +50,7 @@ class TurnTimingUiDeviceTest {
             ragModeField.set(activity, RagMode.CHARACTER_RAG)
         }
 
-        // Keep the native system-prefix KV between cases while clearing all explicit conversation
-        // state. The next send rewinds user/assistant KV through prepareSystemPrompt().
+        // Reset explicit history between cases. Each route manages its native context as it does in the app.
         val clearChatUiMethod = MainActivity::class.java.getDeclaredMethod("clearChatUI")
             .apply { isAccessible = true }
         val currentSessionField = MainActivity::class.java.getDeclaredField("currentSession")
@@ -63,7 +77,7 @@ class TurnTimingUiDeviceTest {
                 clearChatUiMethod.invoke(activity)
             }
 
-            Log.i(CASE_TAG, "case_id=${case.id} event=case_start question=${case.question}")
+            Log.i(CASE_TAG, "case_id=${case.id} event=case_start route=$route question=${case.question}")
             instrumentation.runOnMainSync {
                 input.setText(case.question)
                 send.performClick()

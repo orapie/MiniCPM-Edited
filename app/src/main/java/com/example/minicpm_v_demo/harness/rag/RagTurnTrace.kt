@@ -62,6 +62,8 @@ data class RagTurnTrace(
         append(" injected=").append(character?.selectedItemIds.orEmpty().joinToString("+"))
         append(" rejected=").append(rejectedFactReasons.joinToString("+"))
         attribution?.let { trace ->
+            append(" route=").append(trace.route)
+            trace.agentCallCount?.let { append(" agentCalls=").append(it) }
             append(" attribution=").append(trace.status)
             append(':').append(trace.reason ?: "none")
             append(':').append(trace.modelId ?: "none")
@@ -87,6 +89,8 @@ data class RagTurnTrace(
         append("authorized: ").append(authorizedFactIds.joinToString()).append('\n')
         append("rejected: ").append(rejectedFactReasons.joinToString()).append('\n')
         attribution?.let { trace ->
+            append("roleplay route: ").append(trace.route).append('\n')
+            trace.agentCallCount?.let { append("Agent A calls: ").append(it).append('\n') }
             append("attribution: ").append(trace.status)
                 .append(" / ").append(trace.reason ?: "none")
                 .append(" / refs=").append(trace.referenceCount)
@@ -409,6 +413,11 @@ private fun AttributionRewriteTrace.appendJson(out: StringBuilder) {
     out.append(',')
     out.jsonField("formatFallbackReason", formatFallbackReason ?: "none")
     out.append(",\"materializationElapsedMs\":").append(materializationElapsedMs?.toString() ?: "null")
+    if (route != "legacy") {
+        out.append(',')
+        out.jsonField("route", route)
+        out.append(",\"agentCallCount\":").append(agentCallCount ?: 0)
+    }
     out.append('}')
 }
 

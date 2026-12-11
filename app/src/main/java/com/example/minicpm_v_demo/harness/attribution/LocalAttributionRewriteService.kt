@@ -6,6 +6,8 @@ import android.util.Log
 import com.example.minicpm_v_demo.AttributionDeadlineExceeded
 import com.example.minicpm_v_demo.AttributionLlamaEngine
 import com.example.minicpm_v_demo.harness.TurnTimingLogger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 
@@ -17,7 +19,7 @@ class LocalAttributionRewriteService(
     context: Context,
     private val isForegroundRuntimeReady: () -> Boolean,
     private val timeoutMillis: Long = DEFAULT_TIMEOUT_MILLIS,
-) : FinalPromptRewriteService, AutoCloseable {
+) : FinalPromptRewriteService, CompactRoleplayService, AutoCloseable {
     private val modelStore = AttributionModelStore(context)
     private val featureFlags = AttributionFeatureFlags(context)
     private val engine = AttributionLlamaEngine.getInstance(context)
@@ -97,6 +99,40 @@ class LocalAttributionRewriteService(
             }}",
         )
         return result
+    }
+
+    override suspend fun select(request: CompactRoleplayRequest): CompactAgentResult {
+        val files = request.modelFiles?.takeIf { it.llmFile.isFile } ?: return CompactAgentResult.MissingModel
+        if (!isForegroundRuntimeReady()) return CompactAgentResult.Failed("foreground_runtime_unavailable")
+        val spec = requireNotNull(files.entry.attributionSpec)
+        val userPrompt = request.input.userPrompt
+        if (request.systemPrompt.length + userPrompt.length > spec.maxContextChars) {
+            return CompactAgentResult.Failed("agent_a_input_budget_exceeded")
+        }
+        val startedAt = System.nanoTime()
+        return try {
+            val output = withTimeoutOrNull(timeoutMillis) {
+                engine.generate(
+                    model = files.entry.model,
+                    modelFile = files.llmFile,
+                    systemPrompt = request.systemPrompt,
+                    userPrompt = userPrompt,
+                    maxOutputTokens = minOf(CompactRoleplayCodec.outputTokenBudget(request.input), spec.maxOutputTokens),
+                    grammar = CompactRoleplayCodec.grammar(request.input),
+                    deadlineNanos = startedAt + timeoutMillis * 1_000_000,
+                    traceId = request.traceId,
+                )
+            } ?: return CompactAgentResult.Failed("agent_a_timeout")
+            CompactAgentResult.Output(output, files.entry.model.id, request.input.fingerprint)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: AttributionDeadlineExceeded) {
+            CompactAgentResult.Failed("agent_a_timeout")
+        } catch (_: Exception) {
+            CompactAgentResult.Failed("agent_a_runtime_failed")
+        } finally {
+            TurnTimingLogger.stage(request.traceId, "model_a_service_total", TurnTimingLogger.elapsedMillis(startedAt))
+        }
     }
 
     override fun close() {

@@ -1,14 +1,14 @@
 package com.example.minicpm_v_demo.harness.character
 
 /**
- * Pure policy for one buffered CHARACTER_RAG generation.  It never retains a
+ * Final decision for one CHARACTER_RAG generation. It never retains a
  * rejected model string, so callers cannot accidentally persist it while
  * deciding whether to retry.
  */
 class RoleplayGenerationCoordinator(
     private val fallbackText: String = DEFAULT_SAFE_FALLBACK,
 ) {
-    /** 根据输出检查结果交付可见文本；当前移动端策略对不安全输出直接使用固定回退文本。 */
+    /** 检查完整回复后决定交付、重试或回退。流式草稿不决定是否保存。 */
     fun resolve(
         attempt: Int,
         rawOutput: String,
@@ -56,8 +56,7 @@ class RoleplayGenerationCoordinator(
     private fun comparableReply(reply: String): String = reply.trim().trimEnd('。', '.', '！', '!')
 
     companion object {
-        // A second full mobile inference can double end-to-end latency. Reject
-        // unsafe output immediately and use the deterministic safe fallback.
+        // A fresh inference is expensive on mobile. Allow at most one repair.
         const val MAX_REPAIR_ATTEMPTS = 1
         const val DEFAULT_SAFE_FALLBACK = "这话我一时说不清。"
         const val PUBLIC_PROFILE_FALLBACK = "public_profile_unverified"

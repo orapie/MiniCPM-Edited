@@ -780,8 +780,7 @@ class AndroidRagOrchestrator(
             finalPromptRewriteService: FinalPromptRewriteService = NoopFinalPromptRewriteService,
             compactService: CompactRoleplayService? = finalPromptRewriteService as? CompactRoleplayService,
         ): AndroidRagOrchestrator {
-            require(DatabaseBundleValidator.validate(bundle.paths).manifest.datasetFingerprint ==
-                bundle.manifest.datasetFingerprint) { "database_handle_identity_changed" }
+            DatabaseBundleValidator.verifyFiles(bundle.paths, bundle.manifest)
             val attributionTemplate = File(promptTemplate.parentFile, "final_prompt_rewriter_system.prompt")
             return AndroidRagOrchestrator(RagSearchService.fromBundle(bundle, flags.hybridRetrieval),
                 CharacterPromptCompiler.fromBundle(bundle, promptTemplate),

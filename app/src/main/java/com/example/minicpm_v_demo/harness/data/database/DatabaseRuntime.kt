@@ -14,14 +14,15 @@ object DatabaseRuntime {
     @Synchronized
     fun initialize(context: Context): DatabaseInstallResult = turnGate.atBoundary {
         installation = null
-        DatabaseBundleInstaller(context.filesDir).install(ApkDatabaseBundleSource(context.assets))
-            .also { result ->
-                installation = result
-                if (result is DatabaseInstallResult.Ready) {
-                    runCatching { LegacyHarnessCleanup(context.filesDir).run(databaseReady = true) }
-                        .onFailure { Log.w("DatabaseRuntime", "Legacy asset cleanup deferred", it) }
-                }
+        DatabaseBundleInstaller(context.filesDir).install(ApkDatabaseBundleSource(context.assets)) { stage, error ->
+            Log.e("DatabaseInstallation", "Failed at $stage", error)
+        }.also { result ->
+            installation = result
+            if (result is DatabaseInstallResult.Ready) {
+                runCatching { LegacyHarnessCleanup(context.filesDir).run(databaseReady = true) }
+                    .onFailure { Log.w("DatabaseRuntime", "Legacy asset cleanup deferred", it) }
             }
+        }
     }
 
     /** Acquired before a turn starts and closed after its retries/persistence. */

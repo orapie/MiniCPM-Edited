@@ -31,9 +31,13 @@ bash ./gradlew :app:verifyDebugDatabaseAssets
 
 生成命令更新运行时导出及根 manifest。只读的 `--check` 校验输入、产物、授权映射和哈希。Gradle 的 `prepareDatabaseBundle` 负责校验并复制现有产物，输出到 `app/build/generated/databaseAssets/database/`；APK 清单报告位于 `app/build/reports/database/apk_inventory.json`。编辑角色卡、剧情、审核事实或源库后，运行生成和校验命令再构建。完整的源数据重建见[离线工具](../three_body_2_kb_builder/README.md)。
 
+构建当前 BGE 知识包时，脚本还会在 APK 中生成 `assets/database_startup_v1.bin`。它保存原始顺序的 BGE 向量、检索片段、候选 ID 和核验授权所需的证据。这个派生文件仅供启动时读取，不参与数据集指纹计算。修改构建脚本中的格式时，同步修改 `ApkDatabaseStartup.decode`，并运行 `ApkDatabaseStartupTest` 与 APK 校验任务。
+
 ## 安装与会话
 
 启动时先在设备的 staging 目录校验 APK 内的数据包，再整包激活到 `<filesDir>/database/`。相同 fingerprint 的已验证包可复用。同一数据集更新失败时，可以继续使用已验证的旧包，查看 `DatabaseInstallation` 中的 `RETAINED_PREVIOUS` 和实际活动 fingerprint。
+
+只有已安装清单与 APK 清单一致，且文件清单、摘要和授权检查通过后，应用才会使用 APK 的启动索引。其他来源仍执行完整校验。Logcat 的 `DatabaseInstallation` 记录安装结果和 `elapsed_ms`，`MainActivity` 的 `Database retrieval ready` 记录绑定阶段的 `bind_ms`。模型就绪后即可普通聊天。知识库准备失败时，点顶部提示即可在应用内重试。
 
 归档会话和 Memory 按数据集 ID 和 fingerprint 隔离。自动恢复、摘要和追问还受角色及剧情截止点限制。可从历史记录查看旧会话。更换数据包从仓库根目录生成受控产物并重建 APK。
 

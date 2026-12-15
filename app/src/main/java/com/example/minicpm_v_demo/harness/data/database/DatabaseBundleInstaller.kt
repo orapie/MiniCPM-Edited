@@ -7,7 +7,10 @@ import java.util.UUID
 
 enum class DatabaseInstallAction { INSTALLED, UNCHANGED, UPDATED, SWITCHED, REPAIRED, RETAINED_PREVIOUS }
 
-class DatabaseBundleHandle internal constructor(val validated: ValidatedDatabaseBundle) {
+class DatabaseBundleHandle internal constructor(
+    val validated: ValidatedDatabaseBundle,
+    internal val startup: ApkDatabaseStartup? = null,
+) {
     val paths: DatabaseDataPaths get() = validated.paths
     val manifest: DatabaseBundleManifest get() = validated.manifest
 }
@@ -44,24 +47,27 @@ class DatabaseBundleInstaller(
     private val previous = File(parent, ".database.previous")
 
     /** 通过进程内互斥和文件锁串行化安装。调用方通过结果区分可用句柄与不可用状态。 */
-    fun install(source: DatabaseBundleSource): DatabaseInstallResult = synchronized(PROCESS_LOCK) {
+    fun install(
+        source: DatabaseBundleSource,
+        onError: (String, Exception) -> Unit = { _, _ -> },
+    ): DatabaseInstallResult = synchronized(PROCESS_LOCK) {
         try {
             check(parent.isDirectory || parent.mkdirs()) { "Cannot create database parent" }
             val lockFile = File(parent, ".database.install.lock")
             require(lockFile.canonicalFile == lockFile.absoluteFile) { "Unsafe install lock path" }
             RandomAccessFile(lockFile, "rw").use { file ->
-                file.channel.use { channel -> channel.lock().use { installLocked(source) } }
+                file.channel.use { channel -> channel.lock().use { installLocked(source, onError) } }
             }
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            onError("installation_lock_or_recovery_failed", error)
             DatabaseInstallResult.Unavailable(null, "installation_lock_or_recovery_failed")
         }
     }
 
     /** 先恢复中断的旧安装，再校验新包。新文件在暂存目录验证通过后才替换活动目录。 */
-    private fun installLocked(source: DatabaseBundleSource): DatabaseInstallResult {
+    private fun installLocked(source: DatabaseBundleSource, onError: (String, Exception) -> Unit): DatabaseInstallResult {
         recoverPrevious()
         cleanInterruptedStaging()
-        val installed = validateExisting(active)
         var requested: DatabaseBundleManifest? = null
         var staging: File? = null
         var reason = "manifest_unreadable"
@@ -72,9 +78,13 @@ class DatabaseBundleInstaller(
             require(requested.datasetId.matches(Regex("[a-z0-9_-]+"))) { "Invalid dataset ID" }
             require(requested.schemaVersion == "1.0" && requested.files.isNotEmpty() &&
                 requested.computeFingerprint() == requested.datasetFingerprint) { "Invalid manifest" }
+            reason = "startup_asset_invalid"
+            val startup = (source as? ApkDatabaseBundleSource)?.startup(requested)
+            val installed = validateExisting(active, startup)
             if (installed?.manifest?.datasetFingerprint == requested.datasetFingerprint) {
                 return DatabaseInstallResult.Ready(installed, DatabaseInstallAction.UNCHANGED, requested.datasetFingerprint)
             }
+            reason = "staging_failed"
             staging = File(parent, ".database.install-${UUID.randomUUID()}")
             check(staging.mkdir()) { "Cannot create database staging directory" }
             writeSynced(File(staging, STAGING_OWNER), STAGING_SIGNATURE.toByteArray(Charsets.UTF_8))
@@ -91,12 +101,12 @@ class DatabaseBundleInstaller(
                 val target = paths.resolve(relative)
                 check(requireNotNull(target.parentFile).let { it.isDirectory || it.mkdirs() }) { "Cannot create payload parent" }
                 source.open(relative).use { input ->
-                    FileOutputStream(target).use { output -> input.copyTo(output); output.fd.sync() }
+                    FileOutputStream(target).use { output -> input.copyTo(output, 128 * 1024); output.fd.sync() }
                 }
             }
             check(File(staging, STAGING_OWNER).delete()) { "Cannot seal staging bundle" }
             reason = "payload_validation_failed"
-            validateInstalled(staging)
+            val staged = validateInstalled(staging, startup)
             reason = "activation_failed"
             val hadPreviousBytes = active.exists()
             if (hadPreviousBytes) {
@@ -106,7 +116,12 @@ class DatabaseBundleInstaller(
             val activated = try {
                 check(rename(staging, active)) { "Cannot activate database" }
                 staging = null
-                validateInstalled(active)
+                // Same-directory atomic rename. Recheck bytes and inventory, reuse the validated projection.
+                val paths = DatabaseDataPaths(active)
+                require(active.canonicalFile == active.absoluteFile)
+                DatabaseBundleValidator.verifyFiles(paths, staged.manifest)
+                verifyInventory(active, staged.manifest)
+                DatabaseBundleHandle(staged.validated.copy(paths = paths), staged.startup)
             } catch (error: Exception) {
                 if (active.exists()) preserve(active, ".database.rejected-")
                 if (previous.exists()) check(rename(previous, active)) { "Cannot roll back database" }
@@ -123,8 +138,9 @@ class DatabaseBundleInstaller(
             }
             return DatabaseInstallResult.Ready(activated, action, requested.datasetFingerprint,
                 if (cleanupDeferred) "previous_cleanup_deferred" else null)
-        } catch (_: Exception) {
-            val retained = validateExisting(active)
+        } catch (error: Exception) {
+            onError(reason, error)
+            val retained = if (requested != null) validateExisting(active) else null
             return if (requested != null && retained != null && requested.datasetId == retained.manifest.datasetId) {
                 DatabaseInstallResult.Ready(retained, DatabaseInstallAction.RETAINED_PREVIOUS,
                     requested.datasetFingerprint, reason)
@@ -163,12 +179,20 @@ class DatabaseBundleInstaller(
         }
     }
 
-    private fun validateExisting(directory: File): DatabaseBundleHandle? =
-        runCatching { validateInstalled(directory) }.getOrNull()
+    private fun validateExisting(directory: File, startup: ApkDatabaseStartup? = null): DatabaseBundleHandle? =
+        runCatching { validateInstalled(directory, startup) }.getOrNull()
 
-    private fun validateInstalled(directory: File): DatabaseBundleHandle {
+    private fun validateInstalled(directory: File, startup: ApkDatabaseStartup?): DatabaseBundleHandle {
         require(directory.isDirectory && directory.canonicalFile == directory.absoluteFile) { "Missing/unsafe database directory" }
-        val bundle = DatabaseBundleValidator.validate(DatabaseDataPaths(directory))
+        val paths = DatabaseDataPaths(directory)
+        // Earlier versions need their own audit. They cannot inherit the new APK's grants.
+        val matching = startup?.takeIf { DatabaseBundleManifest.parse(paths.manifestFile.readText()) == it.manifest }
+        val bundle = DatabaseBundleValidator.validate(paths, matching)
+        verifyInventory(directory, bundle.manifest)
+        return DatabaseBundleHandle(bundle, matching)
+    }
+
+    private fun verifyInventory(directory: File, manifest: DatabaseBundleManifest) {
         val actualFiles = mutableSetOf<String>()
         fun visit(file: File) {
             require(file.canonicalFile == file.absoluteFile) { "Symlink in installed database" }
@@ -180,8 +204,7 @@ class DatabaseBundleInstaller(
             }
         }
         visit(directory)
-        require(actualFiles == bundle.manifest.files.keys + "manifest.json") { "Unexpected database payload files" }
-        return DatabaseBundleHandle(bundle)
+        require(actualFiles == manifest.files.keys + "manifest.json") { "Unexpected database payload files" }
     }
 
     private fun discardOrPreserve(directory: File) {

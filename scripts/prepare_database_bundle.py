@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import sqlite3
+import struct
 import sys
 import tempfile
 
@@ -423,6 +424,48 @@ def check(root):
     return bundle
 
 
+STARTUP_ASSET = "database_startup_v1.bin"
+
+
+def startup_asset(source, manifest):
+    """Derived only after check() rebuilds and compares all exports. Never part of dataset identity."""
+    paths = manifest["paths"]
+    if "bge_index" not in paths:
+        return None
+    candidates = load_json(source / paths["candidate_v2"])
+    reviews = load_json(source / paths["reviewed_facts"])["facts"]
+    parents = {review["parent_claim_id"] for review in reviews}
+    proofs = {review["evidence_id"] for review in reviews}
+    # Keep the exact source statements and ranges needed by the on-device grant checks.
+    small = {k: candidates[k] for k in ("schema_version", "dataset_id", "dataset_version",
+                                        "source_database_sha256", "cutoffs", "usage")}
+    small["claims"] = [{k: row[k] for k in ("claim_id", "event_id", "statement")
+                        if k != "statement" or row["claim_id"] in parents}
+                       for row in candidates["claims"]]
+    small["evidence"] = [row for row in candidates["evidence"] if row["evidence_id"] in proofs]
+    lines = {d["source_id"]: d["text"].count("\n") + 1 for d in load_jsonl(source / paths["source_corpus"])}
+    index = load_json(source / paths["bge_index"])
+    header = {"fingerprint": manifest["dataset_fingerprint"], "candidates": small,
+              "source_lines": lines, "semantic_index_id": index["semantic_index_id"]}
+    data = bytearray(b"RAG1")
+
+    def string(value):
+        encoded = value.encode("utf-8")
+        data.extend(struct.pack(">I", len(encoded)))
+        data.extend(encoded)
+
+    string(json.dumps(header, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+    data.extend(struct.pack(">I", len(index["items"])))
+    for item in index["items"]:
+        chunk, vector = item["chunk"], item["embedding"]
+        require(len(vector) == 512 and abs(sum(x * x for x in vector) - 1) < 1e-5, "Invalid BGE vector")
+        string(chunk["id"])
+        string(chunk["metadata"]["claim_id"])
+        string(chunk["text"])
+        data.extend(struct.pack(">II512d", chunk["start"], chunk["end"], *vector))
+    return bytes(data)
+
+
 def stage_apk_assets(source, output):
     """Copy exactly the checked package, replacing only this task-owned output tree."""
     require(not output.is_symlink(), "Generated assets directory cannot be a symlink")
@@ -446,6 +489,9 @@ def stage_apk_assets(source, output):
             target = resolve(package, relative)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(resolve(source, relative), target)
+        startup = startup_asset(package, manifest)
+        if startup is not None:
+            (staged / STARTUP_ASSET).write_bytes(startup)
         if output.exists():
             shutil.rmtree(output)
         shutil.move(str(staged), str(output))

@@ -28,6 +28,8 @@ class ChatAdapter(
 
     private var activeAiHolder: AiMessageViewHolder? = null
     private var activeAiId: Long = -1L
+    // ListAdapter 的快照里仍是空占位。气泡首次绑定或移出屏幕后重绑时要恢复最新正文。
+    private var activeAiText: String? = null
 
     fun setOnSuggestionClick(listener: (String) -> Unit) {
         onSuggestionClick = listener
@@ -46,17 +48,20 @@ class ChatAdapter(
     }
 
     fun setActiveAiMessage(id: Long) {
+        clearActiveAiMessage()
         activeAiId = id
     }
 
     fun clearActiveAiMessage() {
         activeAiId = -1L
         activeAiHolder = null
+        activeAiText = null
     }
 
-    /** 仅刷新当前生成消息所绑定的可见气泡。完整的消息状态由聊天页维护。 */
+    /** 流式更新只保留当前快照，不为每个片段提交整张列表。 */
     fun updateStreamingText(id: Long, text: String) {
         if (id == activeAiId) {
+            activeAiText = text
             activeAiHolder?.updateText(text)
         }
     }
@@ -102,9 +107,12 @@ class ChatAdapter(
             is ChatMessage.UserMessage -> (holder as UserMessageViewHolder).bind(item)
             is ChatMessage.AiMessage -> {
                 val aiHolder = holder as AiMessageViewHolder
-                aiHolder.bind(item)
-                if (item.id == activeAiId) {
+                if (item.id == activeAiId && item.isGenerating) {
                     activeAiHolder = aiHolder
+                    aiHolder.bind(item.copy(text = activeAiText ?: item.text))
+                } else {
+                    if (activeAiHolder === aiHolder) activeAiHolder = null
+                    aiHolder.bind(item)
                 }
             }
         }

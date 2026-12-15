@@ -7,6 +7,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verify_database_apk import verify
+from prepare_database_bundle import STARTUP_ASSET, startup_asset
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,6 +23,7 @@ class ApkInventoryTest(unittest.TestCase):
                         for item in manifest["files"]})
         entries.update({"assets/" + file.relative_to(PROGRAM).as_posix(): file.read_bytes()
                         for file in (PROGRAM / "prompts").glob("*.prompt")})
+        entries["assets/" + STARTUP_ASSET] = startup_asset(SOURCE, manifest)
         if extra:
             entries[extra] = b"legacy data"
         if stale:
@@ -35,6 +37,14 @@ class ApkInventoryTest(unittest.TestCase):
             apk, report = Path(temporary) / "test.apk", Path(temporary) / "report.json"
             self.make_apk(apk, extra="assets/harness/rag/index.json")
             with self.assertRaisesRegex(ValueError, "Legacy Harness"):
+                verify(apk, SOURCE, PROGRAM, report)
+            self.assertFalse(report.exists())
+
+    def test_stale_startup_projection_is_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="apk-startup-test-") as temporary:
+            apk, report = Path(temporary) / "test.apk", Path(temporary) / "report.json"
+            self.make_apk(apk, stale="assets/" + STARTUP_ASSET)
+            with self.assertRaisesRegex(ValueError, "stale database startup asset"):
                 verify(apk, SOURCE, PROGRAM, report)
             self.assertFalse(report.exists())
 

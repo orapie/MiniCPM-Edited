@@ -184,7 +184,7 @@ class LlamaEngine private constructor(
                 return
             }
 
-            val resumeFrom = if (tmpFile.exists()) tmpFile.length() else 0L
+            val resumeFrom = ModelDownloadChecks.resumeOffset(tmpFile)
             if (resumeFrom > 0) {
                 val mb = resumeFrom / (1024 * 1024)
                 onProgress(context.getString(R.string.download_resuming_src, source, fileName, mb.toInt()))
@@ -213,12 +213,12 @@ class LlamaEngine private constructor(
                 // matches Content-Range total before treating .tmp as complete.
                 if (responseCode == 416 /* RANGE_NOT_SATISFIABLE */) {
                     val totalLen = parseContentRangeTotal(conn.getHeaderField("Content-Range"))
-                    if (totalLen != null && totalLen > 0 && tmpFile.length() == totalLen) {
+                    if (totalLen != null && totalLen > 0 && resumeFrom == totalLen) {
                         Log.i(TAG, "$fileName: server reports complete (HTTP 416, size=$totalLen)")
                     } else {
                         // The partial file no longer matches the server's size.
                         Log.w(TAG, "$fileName: HTTP 416 but local size ${tmpFile.length()} != server $totalLen; restarting")
-                        tmpFile.delete()
+                        if (totalLen != null && totalLen > 0 && resumeFrom > totalLen) tmpFile.delete()
                         throw RuntimeException(context.getString(R.string.download_416_mismatch, source))
                     }
                 } else {
@@ -233,7 +233,6 @@ class LlamaEngine private constructor(
                     // doesn't support ranges. Either way, restart from 0.
                     if (isOk && resumeFrom > 0) {
                         Log.w(TAG, "$fileName: server returned 200 instead of 206; restarting from 0")
-                        if (tmpFile.exists()) tmpFile.delete()
                     }
 
                     val effectiveStart = if (acceptedResume) resumeFrom else 0L
@@ -245,7 +244,8 @@ class LlamaEngine private constructor(
                     val totalSize = if (acceptedResume) parseContentRangeTotal(contentRange) else null
                     val expectedSize = totalSize ?: if (contentLength >= 0) contentLength + effectiveStart else -1L
 
-                    conn.inputStream.use { input ->
+                    conn.inputStream.buffered().use { input ->
+                        ModelDownloadChecks.checkResponse(input, effectiveStart, conn.contentType)
                         // append=true only when we actually got 206 and are
                         // continuing the existing .tmp; otherwise truncate.
                         FileOutputStream(tmpFile, acceptedResume && resumeFrom > 0).use { output ->

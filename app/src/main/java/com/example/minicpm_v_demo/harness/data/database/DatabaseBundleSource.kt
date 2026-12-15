@@ -11,6 +11,11 @@ fun interface DatabaseBundleSource {
 
 /** The only APK knowledge namespace. It never probes assets/harness. */
 class ApkDatabaseBundleSource(private val assets: AssetManager) : DatabaseBundleSource {
+    internal fun startup(manifest: DatabaseBundleManifest): ApkDatabaseStartup? {
+        if ("bge_index" !in manifest.paths) return null
+        return assets.open(ApkDatabaseStartup.ASSET).use { ApkDatabaseStartup.decode(it.readBytes(), manifest) }
+    }
+
     override fun open(relativePath: String): InputStream {
         require(relativePath.isNotBlank() && relativePath.split('/').all { it.isNotEmpty() && it != "." && it != ".." } &&
             '\\' !in relativePath && ':' !in relativePath) { "Unsafe APK database path" }

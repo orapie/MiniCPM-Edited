@@ -14,7 +14,7 @@ data class HarnessDataPaths(val rootDir: File) {
 
     fun ensureRuntimeDirs() {
         listOf(rootDir, sessionsDir, memoryDir, settingsDir, diagnosticsDir).forEach { directory ->
-            check(directory.isDirectory || directory.mkdirs()) {
+            check(directory.isDirectory || directory.mkdirs() || directory.isDirectory) {
                 "Failed to create Harness directory: ${directory.absolutePath}"
             }
         }

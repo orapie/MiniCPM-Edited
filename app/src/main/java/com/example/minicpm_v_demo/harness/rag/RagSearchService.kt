@@ -68,7 +68,9 @@ class RagSearchService(
                     bundle.paths.resolve(bundle.manifest.paths.getValue("bge_vocab")),
                     descriptor.stringValue("query_instruction"),
                 )
-                return RagSearchService(VectorIndex.load(bundle.paths.resolve(bundle.manifest.paths.getValue("bge_index"))),
+                val index = bundle.startup?.index
+                    ?: VectorIndex.load(bundle.paths.resolve(bundle.manifest.paths.getValue("bge_index")))
+                return RagSearchService(index,
                     encoder, "database:${bundle.manifest.datasetId}:${bundle.manifest.datasetFingerprint}", hybridEnabled)
             }
             return RagSearchService(VectorIndex.load(bundle.paths.resolve(

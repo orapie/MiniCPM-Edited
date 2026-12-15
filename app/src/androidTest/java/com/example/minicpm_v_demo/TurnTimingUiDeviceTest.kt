@@ -41,7 +41,10 @@ class TurnTimingUiDeviceTest {
         val send = activity.findViewById<android.view.View>(R.id.btn_send)
 
         assertTrue("model did not become ready", waitUntil(120_000) {
-            onMain(instrumentation) { input.isEnabled && send.isEnabled }
+            onMain(instrumentation) {
+                input.isEnabled && send.isEnabled &&
+                    activity.findViewById<android.view.View>(R.id.database_status).visibility != android.view.View.VISIBLE
+            }
         })
 
         val ragModeField = MainActivity::class.java.getDeclaredField("currentRagMode")

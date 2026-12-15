@@ -67,6 +67,11 @@ val prepareDatabaseBundle = tasks.register<PrepareDatabaseBundleTask>("prepareDa
     outputDirectory.set(layout.buildDirectory.dir("generated/databaseAssets"))
 }
 
+// Compare the APK startup projection to the complete validator in JVM tests.
+tasks.withType<Test>().configureEach {
+    inputs.files(prepareDatabaseBundle.flatMap { it.outputDirectory.file("database_startup_v1.bin") })
+}
+
 abstract class PrepareProgramAssetsTask @Inject constructor(
     private val fileSystemOperations: FileSystemOperations,
 ) : DefaultTask() {

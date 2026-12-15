@@ -45,13 +45,41 @@ sealed interface RoleplayOutputDecision {
 }
 
 /**
- * Pure Kotlin guard for the later buffered-rendering path.
+ * Shared by provisional roleplay previews and final response validation.
  *
  * It does not modify text piecemeal.  A high-confidence prompt/field leak
  * invalidates the entire candidate so a caller can retry once or render a safe
  * in-character fallback.  The guard itself has no Android/UI dependencies.
  */
 object RoleplayOutputGuard {
+    /**
+     * 每次检查本次尝试的累计输出。null 表示先保持气泡原样，只有完整回复才能决定重试或落盘。
+     * 例如 “<thi” 尚未构成思考标签，“{{字段” 也还没有闭合，都不能先显示出来。
+     */
+    internal fun preview(
+        rawOutput: String,
+        identity: RoleplayCharacterIdentity,
+        userInput: String,
+        referenceTexts: List<String> = emptyList(),
+        previousAssistantText: String? = null,
+        publicProfileReply: String? = null,
+    ): String? {
+        val extraction = RoleplayVisibleText.extract(rawOutput)
+        val text = extraction.visibleText
+        if (extraction.hasUnclosedThink || text.isBlank() ||
+            text.lastIndexOf('<') > text.lastIndexOf('>') ||
+            text.lastIndexOf('[') > text.lastIndexOf(']') ||
+            text.lastIndexOf('{') > text.lastIndexOf('}') || text.contains("{{") ||
+            text.last().isHighSurrogate()
+        ) return null
+        // 公开资料问答只预览与审核过的回答一致的部分，避免先展示模型扩写的经历。
+        if (publicProfileReply != null && !publicProfileReply.trim().startsWith(text)) return null
+        val decision = evaluate(
+            text, identity.name, userInput, identity.aliases, referenceTexts, previousAssistantText,
+        )
+        return (decision as? RoleplayOutputDecision.Accept)?.visibleText
+    }
+
     /** 从模型输出提取可见文本，按检测规则决定交付、修复重试或使用回退文本。 */
     fun evaluate(
         rawOutput: String,
@@ -264,7 +292,8 @@ internal object RoleplayLeakClassifier {
         // Android's ICU regex parser requires both closing braces to be escaped.
         // The previous `}}` form compiles on the desktop JDK but throws a
         // PatternSyntaxException on Android when this classifier is first used.
-        "\\{\\{[^}]+\\}\\}|<\\s*/?\\s*(?:system|assistant|user)\\s*>|\\[\\s*(?:system|assistant|user)\\s*]",
+        "\\{\\{[^}]+\\}\\}|<\\s*/?\\s*(?:system|assistant|user|think)\\s*>|" +
+            "\\[\\s*(?:system|assistant|user)\\s*]|<\\|[^>]*\\|>",
         RegexOption.IGNORE_CASE,
     )
 

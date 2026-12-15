@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import zipfile
 
-from prepare_database_bundle import check, require
+from prepare_database_bundle import STARTUP_ASSET, check, require, startup_asset
 
 
 def verify(apk, source, program_source, report):
@@ -40,7 +40,13 @@ def verify(apk, source, program_source, report):
         program = {"assets/" + path.relative_to(program_source).as_posix(): path.read_bytes()
                    for path in (program_source / "prompts").rglob("*")
                    if path.is_file() and not path.name.startswith(".")}
-        require(assets == set(expected) | set(program), "Unexpected or missing program assets in APK")
+        startup = startup_asset(source, manifest)
+        derived = set()
+        if startup is not None:
+            name = "assets/" + STARTUP_ASSET
+            require(name in entries and archive.read(entries[name]) == startup, "Missing or stale database startup asset")
+            derived.add(name)
+        require(assets == set(expected) | set(program) | derived, "Unexpected or missing program assets in APK")
         for name, content in program.items():
             require(archive.read(entries[name]) == content, f"Program asset changed or missing: {name}")
         inventory = {"dataset_id": manifest["dataset_id"], "dataset_fingerprint": manifest["dataset_fingerprint"],

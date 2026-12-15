@@ -8,6 +8,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.ImageButton
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -37,6 +38,7 @@ import com.example.minicpm_v_demo.harness.character.RoleplayGenerationAction
 import com.example.minicpm_v_demo.harness.character.RoleplayCharacterIdentity
 import com.example.minicpm_v_demo.harness.character.RoleplayGenerationCoordinator
 import com.example.minicpm_v_demo.harness.character.RoleplayOutputDecision
+import com.example.minicpm_v_demo.harness.character.RoleplayOutputGuard
 import com.example.minicpm_v_demo.harness.character.RoleplayVisibleText
 import com.example.minicpm_v_demo.harness.rag.AndroidRagOrchestrator
 import com.example.minicpm_v_demo.harness.rag.CompiledAndroidPrompt
@@ -48,7 +50,7 @@ import com.example.minicpm_v_demo.harness.rag.RagTurnTraceWriter
 import com.example.minicpm_v_demo.harness.data.HarnessDataPaths
 import com.example.minicpm_v_demo.harness.data.AssetBootstrapper
 import com.example.minicpm_v_demo.harness.data.database.DatabaseRuntime
-import com.example.minicpm_v_demo.harness.data.database.DatabaseInstallResult
+import com.example.minicpm_v_demo.harness.data.database.DatabaseBundleManifest
 import com.example.minicpm_v_demo.harness.data.database.DatabaseIdentity
 import com.example.minicpm_v_demo.harness.data.database.DatabaseBundleHandle
 import com.example.minicpm_v_demo.harness.attribution.LocalAttributionRewriteService
@@ -96,12 +98,23 @@ class MainActivity : AppCompatActivity() {
     private var ragTurnTraceWriter: RagTurnTraceWriter? = null
     private var boundIdentity: DatabaseIdentity? = null
     private var databaseRebinding = false
+    private enum class RetrievalState { PREPARING, READY, FAILED }
+    private var retrievalState = RetrievalState.PREPARING
+    private var databaseJob: Job? = null
+    private var startedNewChat = false
+    private lateinit var databaseStatus: TextView
+    // Only the signed APK defaults are used to save early OFF turns. Never load unverified history.
+    private val packagedDefaults by lazy {
+        assets.open("database/manifest.json").bufferedReader().use { DatabaseBundleManifest.parse(it.readText()) }
+            .also { require(it.computeFingerprint() == it.datasetFingerprint) }
+    }
     private var currentSession: ChatSession? = null
     private var currentRagMode: RagMode = RagMode.OFF
     /** Session-only developer A/B switch; it never changes character data. */
     private var characterKnowledgeGraphEnabled: Boolean = true
     private var generationJob: Job? = null
-    private var activeCompactMessageId: Long? = null
+    private var activeRoleplayMessageId: Long? = null
+    private var followReply = true
     private var openingModelSettings = false
     private var attributionWarmupJob: Job? = null
     private var isModelReady = false
@@ -123,24 +136,8 @@ class MainActivity : AppCompatActivity() {
         if (isDebuggableBuild()) {
             ragTurnTraceWriter = RagTurnTraceWriter(harnessPaths.ragTurnTraceFile)
         }
-        val initialBundle = (DatabaseRuntime.installation as? DatabaseInstallResult.Ready)?.bundle
-        if (initialBundle == null) databaseRebinding = true
-        boundIdentity = initialBundle?.let(DatabaseIdentity::from)
-        sessionStore = sessionStoreFor(initialBundle)
+        sessionStore = sessionStoreFor(null)
         memoryStore = MemoryStore(harnessPaths)
-        currentSession = if (initialBundle != null) sessionStore.loadRecentSession() else null
-        initialBundle?.manifest?.let { manifest ->
-            currentCharacterId = currentSession?.characterId ?: manifest.defaultCharacterId
-            currentStoryCutoff = currentSession?.storyCutoff ?: manifest.defaultStoryCutoff
-        }
-        ragOrchestrator = initialBundle?.let { runCatching { AndroidRagOrchestrator.fromContext(applicationContext) }
-            .onFailure { Log.e(TAG, "Failed to initialize Android RAG orchestrator", it) }
-            .getOrNull() }
-        if (currentSession?.storyCutoff == null && currentSession != null) {
-            currentStoryCutoff = ragOrchestrator?.availableCharacters()
-                ?.firstOrNull { it.npcId == currentCharacterId }?.knowledgeScope?.storyCutoff
-                ?: initialBundle?.manifest?.defaultStoryCutoff
-        }
 
         setContentView(R.layout.activity_main)
 
@@ -170,18 +167,7 @@ class MainActivity : AppCompatActivity() {
         updateRagModeButton()
         updateCharacterButton()
         observeEngineState()
-        if (initialBundle == null) {
-            enableInput(false)
-            lifecycleScope.launch {
-                withContext(Dispatchers.IO) {
-                    while (!AssetBootstrapper.awaitStartup(1_000)) currentCoroutineContext().ensureActive()
-                }
-                val lease = withContext(Dispatchers.IO) { DatabaseRuntime.beginTurn() }
-                databaseRebinding = false
-                if (lease != null) rebindDatabase(lease, retryInput = false, showDialogOnSuccess = false)
-                else enableInput(isModelReady)
-            }
-        }
+        prepareDatabase()
     }
 
     private fun initViews() {
@@ -190,6 +176,8 @@ class MainActivity : AppCompatActivity() {
         btnSend = findViewById(R.id.btn_send)
         btnCharacter = findViewById(R.id.btn_character)
         btnRagMode = findViewById(R.id.btn_rag_mode)
+        databaseStatus = findViewById(R.id.database_status)
+        databaseStatus.setOnClickListener { requestDatabase() }
         btnClearChat = findViewById(R.id.btn_clear_chat)
         btnModelManager = findViewById(R.id.btn_model_manager)
         cardInputBar = findViewById(R.id.card_input_bar)
@@ -200,7 +188,7 @@ class MainActivity : AppCompatActivity() {
         chatAdapter = ChatAdapter(Markwon.create(this))
         chatAdapter.setOnStopClick {
             harness.cancelGeneration()
-            if (activeCompactMessageId != null) generationJob?.cancel()
+            if (activeRoleplayMessageId != null) generationJob?.cancel()
         }
         chatAdapter.setOnSourcesClick { message ->
             showSourcesDialog(message.sources)
@@ -219,6 +207,15 @@ class MainActivity : AppCompatActivity() {
 
         recyclerChat.layoutManager = LinearLayoutManager(this)
         recyclerChat.adapter = chatAdapter
+        // 上翻阅读时不抢滚动位置。用户滑回底部或发送下一条消息后，继续跟随生成。
+        recyclerChat.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                when (newState) {
+                    RecyclerView.SCROLL_STATE_DRAGGING -> followReply = false
+                    RecyclerView.SCROLL_STATE_IDLE -> followReply = !recyclerView.canScrollVertically(1)
+                }
+            }
+        })
 
         cardInputBar.viewTreeObserver.addOnGlobalLayoutListener {
             recyclerChat.setPadding(
@@ -337,6 +334,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun clearChatUI() {
+        chatAdapter.clearActiveAiMessage()
         messages.clear()
         messages.add(ChatMessage.WelcomeCard())
         messageIdCounter = 1L
@@ -354,7 +352,9 @@ class MainActivity : AppCompatActivity() {
                 withContext(Dispatchers.IO) {
                     if (harness.state.value is LlamaState.ModelReady) harness.clearContext()
                     if (boundIdentity != null) sessionStore.clearRecentSession()
+                    else packagedSessionStore().clearRecentSession()
                 }
+                startedNewChat = true
                 currentSession = null
                 clearChatUI()
                 Toast.makeText(this@MainActivity, R.string.clear_chat_toast, Toast.LENGTH_SHORT).show()
@@ -371,6 +371,7 @@ class MainActivity : AppCompatActivity() {
     private fun observeEngineState() {
         lifecycleScope.launch {
             harness.state.collect { state ->
+                isModelReady = state is LlamaState.ModelReady
                 when (state) {
                     is LlamaState.Uninitialized,
                     is LlamaState.Initializing -> {
@@ -387,7 +388,6 @@ class MainActivity : AppCompatActivity() {
                         enableInput(false)
                     }
                     is LlamaState.ModelReady -> {
-                        isModelReady = true
                         loadedModelId = harness.getSelectedModel().id
                         enableInput(true)
                         warmAttributionModelIfNeeded()
@@ -409,7 +409,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun enableInput(enable: Boolean) {
-        val allowed = enable && !databaseRebinding && activeCompactMessageId == null
+        val allowed = enable && !databaseRebinding && activeRoleplayMessageId == null
         etInput.isEnabled = allowed
         btnSend.isEnabled = allowed
     }
@@ -488,23 +488,23 @@ class MainActivity : AppCompatActivity() {
 
     /** 提交输入前获取数据包租约，把本轮使用的角色、模型和会话固定到生成任务中，任务结束后释放租约。 */
     private fun handleUserInput() {
-        if (databaseRebinding || activeCompactMessageId != null) return
+        if (databaseRebinding || activeRoleplayMessageId != null) return
         val turnStartedAt = System.nanoTime()
         val rawQuestion = etInput.text.toString()
         if (rawQuestion.isBlank()) {
             Toast.makeText(this, R.string.toast_empty_input, Toast.LENGTH_SHORT).show()
             return
         }
-        val lease = DatabaseRuntime.beginTurn()
+        // initialize() holds the runtime monitor throughout installation. An unbound OFF
+        // turn must not call beginTurn() and block the UI behind that monitor.
+        if (currentRagMode != RagMode.OFF && !requestDatabase()) return
+        val lease = if (boundIdentity == null) null else DatabaseRuntime.beginTurn()
         if (lease?.identity != boundIdentity) {
-            rebindDatabase(lease, retryInput = true)
-            return
-        }
-        if (currentRagMode != RagMode.OFF && (lease == null || ragOrchestrator == null)) {
             lease?.close()
-            Toast.makeText(this, databaseUnavailableMessage(), Toast.LENGTH_LONG).show()
+            prepareDatabase(retryInput = true)
             return
         }
+        if (lease == null) startedNewChat = true
         val flags = AttributionFeatureFlags(applicationContext)
         val binding = TurnBinding(
             identity = lease?.identity, mode = currentRagMode, characterId = currentCharacterId,
@@ -530,6 +530,7 @@ class MainActivity : AppCompatActivity() {
         collapseAppBar()
 
         val msgId = messageIdCounter++
+        followReply = true
         val userMessage = ChatMessage.UserMessage(id = msgId, text = userMsg)
         messages.add(userMessage)
         chatAdapter.submitList(messages.toList()) {
@@ -537,7 +538,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val aiMsgId = messageIdCounter++
-        if (binding.compactRoleplay) activeCompactMessageId = aiMsgId
+        if (binding.mode == RagMode.CHARACTER_RAG) activeRoleplayMessageId = aiMsgId
         val traceId = "turn-$aiMsgId-${System.currentTimeMillis()}"
         TurnTimingLogger.event(
             traceId,
@@ -567,15 +568,34 @@ class MainActivity : AppCompatActivity() {
             )
             val responseStartedAt = System.nanoTime()
             currentCoroutineContext().ensureActive()
-            if (binding.compactRoleplay) ensureCompactBinding(binding)
+            if (binding.mode == RagMode.CHARACTER_RAG) ensureRoleplayBinding(binding)
+            // 从点击发送计时。重试可以清空草稿，但每轮只记录一次首次展示。
+            var firstTextShown = false
+            fun recordFirstText(text: String) {
+                if (firstTextShown || text.isBlank()) return
+                firstTextShown = true
+                TurnTimingLogger.stage(traceId, "ui_first_visible_text", TurnTimingLogger.elapsedMillis(turnStartedAt))
+            }
+
+            suspend fun showDraft(text: String) = withContext(Dispatchers.Main.immediate) {
+                if (binding.mode == RagMode.CHARACTER_RAG) ensureRoleplayBinding(binding)
+                val index = messages.indexOfFirst { it.id == aiMsgId }
+                val message = messages.getOrNull(index) as? ChatMessage.AiMessage ?: return@withContext
+                if (!message.isGenerating || message.text == text) return@withContext
+                messages[index] = message.copy(text = text)
+                chatAdapter.updateStreamingText(aiMsgId, text)
+                recordFirstText(text)
+                if (followReply) scrollToBottom()
+            }
+
             val outcome = when {
                 promptInput.compiled?.compactDelivery == CompactRoleplayDelivery.MissingAgentModel ->
                     GenerationOutcome(getString(R.string.compact_agent_required))
-                promptInput.isCharacterRoleplay -> generateBufferedRoleplay(promptInput, userMsg, binding)
-                else -> generateStreamingResponse(promptInput, aiMsgId)
+                promptInput.isCharacterRoleplay -> generateStreamingRoleplay(promptInput, userMsg, binding, ::showDraft)
+                else -> generateStreamingResponse(promptInput, ::showDraft)
             }
             currentCoroutineContext().ensureActive()
-            if (binding.compactRoleplay) ensureCompactBinding(binding)
+            if (binding.mode == RagMode.CHARACTER_RAG) ensureRoleplayBinding(binding)
             TurnTimingLogger.stage(
                 traceId,
                 "response_pipeline_total",
@@ -613,17 +633,15 @@ class MainActivity : AppCompatActivity() {
                 chatAdapter.setGeneratingDone(aiMsgId)
                 chatAdapter.clearActiveAiMessage()
                 chatAdapter.submitList(messages.toList())
-                if (activeCompactMessageId == aiMsgId) activeCompactMessageId = null
+                recordFirstText(outcome.visibleText)
+                if (activeRoleplayMessageId == aiMsgId) activeRoleplayMessageId = null
                 enableInput(true)
-                scrollToBottom()
+                if (followReply) scrollToBottom()
                 if (promptInput.compiled?.compactDelivery == CompactRoleplayDelivery.MissingAgentModel) {
                     Snackbar.make(recyclerChat, R.string.compact_agent_required, Snackbar.LENGTH_LONG)
                         .setAction(R.string.compact_configure_agent) { openModelSettings(agentA = true) }
                         .show()
                 }
-            }
-            if (promptInput.isCharacterRoleplay && outcome.visibleText.isNotEmpty()) {
-                TurnTimingLogger.stage(traceId, "ui_first_visible_text", TurnTimingLogger.elapsedMillis(turnStartedAt))
             }
             TurnTimingLogger.stage(
                 traceId,
@@ -643,9 +661,9 @@ class MainActivity : AppCompatActivity() {
                 }}",
             )
             lease?.close()
-            if (binding.compactRoleplay) lifecycleScope.launch {
-                if (activeCompactMessageId == aiMsgId) {
-                    activeCompactMessageId = null
+            if (binding.mode == RagMode.CHARACTER_RAG) lifecycleScope.launch {
+                if (activeRoleplayMessageId == aiMsgId) {
+                    activeRoleplayMessageId = null
                     if (error != null) {
                         messages.removeAll { it.id == aiMsgId }
                         chatAdapter.clearActiveAiMessage()
@@ -657,78 +675,124 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun ensureCompactBinding(binding: TurnBinding) {
+    private fun ensureRoleplayBinding(binding: TurnBinding) {
         if (binding.identity != boundIdentity || binding.characterId != currentCharacterId ||
             binding.storyCutoff != currentStoryCutoff || binding.mode != currentRagMode ||
             binding.modelId != harness.getSelectedModel().id
-        ) throw CancellationException("compact_roleplay_binding_changed")
+        ) throw CancellationException("roleplay_binding_changed")
     }
 
-    /** Rebuild every consumer and clear native context before accepting a new bundle's turn. */
-    private fun rebindDatabase(lease: DatabaseTurnLease?, retryInput: Boolean, showDialogOnSuccess: Boolean = true) {
-        if (databaseRebinding) { lease?.close(); return }
-        databaseRebinding = true
-        enableInput(false)
-        if (generationJob?.isActive == true) harness.cancelGeneration()
-        val rebindJob = lifecycleScope.launch {
-            var success = false
+    private fun setRetrievalState(state: RetrievalState) {
+        retrievalState = state
+        databaseStatus.visibility = if (state == RetrievalState.READY) View.INVISIBLE else View.VISIBLE
+        databaseStatus.isEnabled = state == RetrievalState.FAILED
+        databaseStatus.setText(if (state == RetrievalState.FAILED) R.string.database_retry else R.string.database_preparing)
+    }
+
+    /** Installation and binding are separate. Reuse the installed handle after a binding failure. */
+    private fun prepareDatabase(retry: Boolean = false, retryInput: Boolean = false) {
+        if (databaseJob?.isActive == true) return
+        setRetrievalState(RetrievalState.PREPARING)
+        databaseJob = lifecycleScope.launch {
+            var lease: DatabaseTurnLease? = null
+            var pending: AndroidRagOrchestrator? = null
             try {
-                generationJob?.cancelAndJoin()
-                val bundle = lease?.bundle
-                val rebound = withContext(Dispatchers.IO) {
-                    if (harness.state.value is LlamaState.ModelReady) harness.clearContext()
-                    ragOrchestrator?.close()
-                    val store = sessionStoreFor(bundle)
-                    val orchestrator = bundle?.let {
-                        AndroidRagOrchestrator.fromBundle(it, File(filesDir, "program/prompts/roleplay_system.prompt"),
-                            com.example.minicpm_v_demo.harness.rag.VectorRetrievalFeatureFlags.from(applicationContext),
-                            LocalAttributionRewriteService(applicationContext, isForegroundRuntimeReady = {
-                                harness.state.value is LlamaState.ModelReady
-                            }))
-                    }
-                    Triple(store, orchestrator, if (bundle == null) null else store.loadRecentSession())
+                AssetBootstrapper.startAsync(applicationContext, retry).await()
+                val start = System.nanoTime()
+                val bundle = withContext(Dispatchers.IO) {
+                    lease = DatabaseRuntime.beginTurn()
+                    checkNotNull(lease?.bundle) { "database_installation_unavailable" }
                 }
-                sessionStore = rebound.first
-                ragOrchestrator = rebound.second
-                currentSession = rebound.third
-                boundIdentity = lease?.identity
-                currentCharacterId = currentSession?.characterId ?: bundle?.manifest?.defaultCharacterId.orEmpty()
-                currentStoryCutoff = currentSession?.storyCutoff ?: bundle?.manifest?.defaultStoryCutoff
-                clearChatUI()
-                restoreRecentSessionMessages()
-                chatAdapter.submitList(messages.toList())
-                updateCharacterButton()
-                success = true
+                val store = sessionStoreFor(bundle)
+                val (recent, cards) = withContext(Dispatchers.IO) {
+                    val orchestrator = AndroidRagOrchestrator.fromBundle(
+                        bundle, File(filesDir, "program/prompts/roleplay_system.prompt"),
+                        com.example.minicpm_v_demo.harness.rag.VectorRetrievalFeatureFlags.from(applicationContext),
+                        LocalAttributionRewriteService(applicationContext, isForegroundRuntimeReady = {
+                            harness.state.value is LlamaState.ModelReady
+                        }),
+                    )
+                    pending = orchestrator
+                    store.loadRecentSession() to orchestrator.availableCharacters()
+                }
+                // Never cancel an early plain chat, drop its messages or reset its KV context.
+                while (generationJob?.isCompleted == false) generationJob?.join()
+                val identity = DatabaseIdentity.from(bundle)
+                val previous = ragOrchestrator
+                // Changing an already active dataset is the only case that needs a native reset.
+                if (boundIdentity != null && boundIdentity != identity && harness.state.value is LlamaState.ModelReady) {
+                    databaseRebinding = true
+                    enableInput(false)
+                    try {
+                        withContext(Dispatchers.IO) { harness.clearContext() }
+                    } finally {
+                        databaseRebinding = false
+                        enableInput(isModelReady)
+                    }
+                }
+                if (boundIdentity != identity) {
+                    val keepChat = boundIdentity == null && startedNewChat
+                    sessionStore = store
+                    boundIdentity = identity
+                    currentSession = if (keepChat) currentSession?.takeIf {
+                        it.datasetId == identity.datasetId && it.datasetFingerprint == identity.fingerprint
+                    } else recent
+                    currentCharacterId = currentSession?.characterId ?: bundle.manifest.defaultCharacterId
+                    currentStoryCutoff = currentSession?.storyCutoff ?: bundle.manifest.defaultStoryCutoff
+                    if (!keepChat) {
+                        clearChatUI()
+                        restoreRecentSessionMessages()
+                        chatAdapter.submitList(messages.toList())
+                    }
+                }
+                ragOrchestrator = checkNotNull(pending)
+                pending = null
+                previous?.let { Thread({ it.close() }, "rag-encoder-close").start() }
+                updateCharacterButton(cards.firstOrNull { it.npcId == currentCharacterId })
+                setRetrievalState(RetrievalState.READY)
+                Log.i(TAG, "Database retrieval ready bind_ms=${(System.nanoTime() - start) / 1_000_000}")
+                if (retryInput && isModelReady && etInput.text?.isNotBlank() == true) handleUserInput()
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                Log.e(TAG, "Database rebind failed", e)
-                ragOrchestrator = null
-                currentSession = null
-                Toast.makeText(this@MainActivity, R.string.database_unavailable, Toast.LENGTH_LONG).show()
+                Log.e(TAG, "Database preparation failed", e)
+                setRetrievalState(RetrievalState.FAILED)
             } finally {
                 lease?.close()
-                databaseRebinding = false
-                enableInput(isModelReady)
+                pending?.let { Thread({ it.close() }, "rag-encoder-close").start() }
             }
-            if (success && retryInput) handleUserInput()
-            else if (success && lease != null && showDialogOnSuccess) showCharacterDialog()
-            else if (success && lease == null) Toast.makeText(this@MainActivity, R.string.database_unavailable, Toast.LENGTH_LONG).show()
         }
-        rebindJob.invokeOnCompletion { lease?.close() }
     }
 
-    /** CHARACTER_RAG never streams raw model tokens into the UI before the guard accepts them. */
-    private suspend fun generateBufferedRoleplay(
+    private fun requestDatabase(): Boolean {
+        if (retrievalState == RetrievalState.READY && ragOrchestrator != null) return true
+        if (retrievalState == RetrievalState.FAILED) prepareDatabase(retry = true)
+        Toast.makeText(this, R.string.database_preparing, Toast.LENGTH_SHORT).show()
+        return false
+    }
+
+    private suspend fun generateStreamingRoleplay(
         promptInput: HarnessPromptInput,
         userMsg: String,
         binding: TurnBinding,
+        showDraft: suspend (String) -> Unit,
     ): GenerationOutcome {
         val coordinator = RoleplayGenerationCoordinator()
         var request = promptInput.request
         var useFixedResponse = promptInput.fixedResponse != null
         val identity = promptInput.roleplayIdentity ?: RoleplayCharacterIdentity("")
+        val references = promptInput.compiled?.referenceTexts.orEmpty()
+        val profile = promptInput.compiled?.publicProfileReply
+        val previous = binding.session?.turns?.lastOrNull()?.assistantText
         for (attempt in 0..RoleplayGenerationCoordinator.MAX_REPAIR_ATTEMPTS) {
-            when (val rawResult = collectRawResponse(request, promptInput.predictLength, promptInput.fixedResponse, useFixedResponse)) {
+            val rawResult = collectRawResponse(
+                request, promptInput.predictLength, promptInput.fixedResponse, useFixedResponse,
+            ) { raw ->
+                if (!useFixedResponse) {
+                    RoleplayOutputGuard.preview(raw, identity, userMsg, references, previous, profile)
+                        ?.let { showDraft(it) }
+                }
+            }
+            when (rawResult) {
                 is RawGenerationResult.Failed -> {
                     observeRoleplayAttempt(promptInput, userMsg, rawResult.partialOutput, attempt, null, "failed")
                     Log.e(TAG, "Roleplay generation failed", rawResult.error)
@@ -747,10 +811,9 @@ class MainActivity : AppCompatActivity() {
                             userMsg,
                             identity.aliases,
                             fixedResponse = useFixedResponse,
-                            publicProfileReply = promptInput.compiled?.publicProfileReply,
-                            referenceTexts = promptInput.compiled?.referenceTexts.orEmpty(),
-                            previousAssistantText = (if (binding.compactRoleplay) binding.session else currentSession)
-                                ?.turns?.lastOrNull()?.assistantText,
+                            publicProfileReply = profile,
+                            referenceTexts = references,
+                            previousAssistantText = previous,
                         )
                     }
                     observeRoleplayAttempt(promptInput, userMsg, rawResult.rawOutput, attempt, action, "completed")
@@ -766,6 +829,7 @@ class MainActivity : AppCompatActivity() {
                         is RoleplayGenerationAction.Retry -> {
                             // The repair request contains only the new prompt and its explicit context.
                             if (request == null) return GenerationOutcome(RoleplayGenerationCoordinator.DEFAULT_SAFE_FALLBACK)
+                            showDraft("")
                             request = request.withRoleplayRepairInstruction(action.ruleIds)
                             useFixedResponse = false
                             Log.i(TAG, "Retrying roleplay generation after rules=${action.ruleIds.joinToString(",")}")
@@ -780,41 +844,15 @@ class MainActivity : AppCompatActivity() {
     /** 把普通聊天的累计输出增量刷新到当前气泡，并在本轮结束后返回可展示和可保存的结果。 */
     private suspend fun generateStreamingResponse(
         promptInput: HarnessPromptInput,
-        aiMsgId: Long,
+        showDraft: suspend (String) -> Unit,
     ): GenerationOutcome {
-        val streamingStartedAt = System.nanoTime()
-        var firstVisibleTextLogged = false
         val rawResult = collectRawResponse(
             request = promptInput.request,
             predictLength = promptInput.predictLength,
             fixedResponse = promptInput.fixedResponse,
             useFixedResponse = promptInput.fixedResponse != null,
-        ) { currentText ->
-            if (!firstVisibleTextLogged && currentText.isNotEmpty()) {
-                firstVisibleTextLogged = true
-                TurnTimingLogger.stage(
-                    promptInput.traceId,
-                    "ui_first_visible_text",
-                    TurnTimingLogger.elapsedMillis(streamingStartedAt),
-                )
-            }
-            withContext(Dispatchers.Main) {
-                val index = messages.indexOfFirst { it.id == aiMsgId }
-                if (index >= 0) {
-                    messages[index] = ChatMessage.AiMessage(
-                        id = aiMsgId,
-                        text = currentText,
-                        isGenerating = true,
-                        ragMode = promptInput.compiled?.mode,
-                        sources = promptInput.compiled?.sources.orEmpty(),
-                        debugPrompt = promptInput.debugPrompt,
-                        debugTrace = promptInput.debugTrace,
-                    )
-                }
-                chatAdapter.updateStreamingText(aiMsgId, currentText)
-                scrollToBottom()
-            }
-        }
+            onCurrentText = showDraft,
+        )
         return when (rawResult) {
             is RawGenerationResult.Failed -> {
                 Log.e(TAG, "Generation failed", rawResult.error)
@@ -845,7 +883,7 @@ class MainActivity : AppCompatActivity() {
         predictLength: Int,
         fixedResponse: String?,
         useFixedResponse: Boolean,
-        onCurrentText: suspend (String) -> Unit = {},
+        onCurrentText: suspend (String) -> Unit,
     ): RawGenerationResult {
         val rawResponse = StringBuilder()
         val responseFlow: Flow<String> = if (useFixedResponse && fixedResponse != null) {
@@ -1093,6 +1131,12 @@ class MainActivity : AppCompatActivity() {
         is RoleplayGenerationAction.Fallback -> RoleplayOutputDecision.SafeFallback(ruleIds)
     }
 
+    private fun packagedSessionStore(): ChatSessionStore = ChatSessionStore(
+        HarnessDataPaths.from(applicationContext),
+        DatabaseIdentity(packagedDefaults.datasetId, packagedDefaults.datasetFingerprint),
+        setOf(packagedDefaults.defaultCharacterId), setOf(packagedDefaults.defaultStoryCutoff),
+    )
+
     /** 把已通过输出流程的回复和本轮元数据写入回合开始时绑定的会话存储。 */
     private fun saveCompletedHarnessTurn(
         userMsg: String,
@@ -1102,15 +1146,20 @@ class MainActivity : AppCompatActivity() {
         binding: TurnBinding,
     ) {
         runCatching {
-            val identity = binding.identity ?: return
-            check(identity == boundIdentity) { "database_changed_during_turn" }
+            check(binding.identity == boundIdentity) { "database_changed_during_turn" }
+            val early = binding.identity == null
+            check(!early || binding.mode == RagMode.OFF)
+            val store = if (early) packagedSessionStore() else binding.store
+            val character = if (early) packagedDefaults.defaultCharacterId else binding.characterId
+            val cutoff = if (early) packagedDefaults.defaultStoryCutoff else binding.storyCutoff
             val modelId = binding.modelId
             val session = binding.session?.takeIf {
-                it.datasetId == identity.datasetId && it.datasetFingerprint == identity.fingerprint &&
-                    it.characterId == binding.characterId && it.storyCutoff == binding.storyCutoff
-            } ?: binding.store.create(
-                characterId = binding.characterId,
-                storyCutoff = binding.storyCutoff,
+                it.characterId == character && it.storyCutoff == cutoff &&
+                    it.datasetId == (binding.identity?.datasetId ?: packagedDefaults.datasetId) &&
+                    it.datasetFingerprint == (binding.identity?.fingerprint ?: packagedDefaults.datasetFingerprint)
+            } ?: store.create(
+                characterId = character,
+                storyCutoff = cutoff,
                 selectedModelId = modelId,
             )
             val turn = ChatTurn(
@@ -1126,7 +1175,7 @@ class MainActivity : AppCompatActivity() {
                 characterId = session.characterId,
                 modelId = modelId,
             )
-            val updatedSession = binding.store.appendTurn(session, turn)
+            val updatedSession = store.appendTurn(session, turn)
             memoryStore.observeTurn(updatedSession, turn)
             currentSession = updatedSession
         }.onFailure { error ->
@@ -1145,8 +1194,7 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle(R.string.rag_mode_title)
             .setSingleChoiceItems(labels, checked) { dialog, which ->
-                if (modes[which] != RagMode.OFF && ragOrchestrator == null) {
-                    Toast.makeText(this, databaseUnavailableMessage(), Toast.LENGTH_LONG).show()
+                if (modes[which] != RagMode.OFF && !requestDatabase()) {
                     dialog.dismiss()
                     return@setSingleChoiceItems
                 }
@@ -1186,18 +1234,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showCharacterDialog() {
-        if (databaseRebinding) return
-        val lease = DatabaseRuntime.beginTurn()
-        if (lease?.identity != boundIdentity) {
-            rebindDatabase(lease, retryInput = false)
+        if (databaseRebinding || !requestDatabase()) return
+        val identity = DatabaseRuntime.beginTurn()?.use { it.identity }
+        if (identity != boundIdentity) {
+            prepareDatabase()
             return
         }
-        lease?.close()
-        val orchestrator = ragOrchestrator
-        if (orchestrator == null) {
-            Toast.makeText(this, databaseUnavailableMessage(), Toast.LENGTH_LONG).show()
-            return
-        }
+        val orchestrator = ragOrchestrator ?: return
         val characters = runCatching { orchestrator.availableCharacters() }
             .onFailure { Log.e(TAG, "Failed to list characters", it) }
             .getOrDefault(emptyList())
@@ -1216,11 +1259,6 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton(R.string.cancel, null)
             .show()
     }
-
-    private fun databaseUnavailableMessage(): String = getString(
-        if (DatabaseRuntime.installation is DatabaseInstallResult.Ready) R.string.database_retrieval_pending
-        else R.string.database_unavailable,
-    )
 
     private fun switchCharacter(character: CharacterCard) {
         if (character.npcId == currentCharacterId || databaseRebinding) return

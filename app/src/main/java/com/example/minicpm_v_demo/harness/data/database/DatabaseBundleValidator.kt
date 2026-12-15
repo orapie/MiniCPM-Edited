@@ -10,8 +10,12 @@ import java.security.MessageDigest
 /** Read-only boundary for portable bundles. It does not switch the app's active data source. */
 object DatabaseBundleValidator {
     /** 交叉校验清单、文件摘要、来源证据和审核结果，构建运行时可使用的数据包。 */
-    fun validate(paths: DatabaseDataPaths): ValidatedDatabaseBundle {
+    fun validate(paths: DatabaseDataPaths): ValidatedDatabaseBundle = validate(paths, null)
+
+    /** Always verify physical files against the pinned manifest, including when reusing parsed data. */
+    internal fun verifyFiles(paths: DatabaseDataPaths, expected: DatabaseBundleManifest? = null): DatabaseBundleManifest {
         val manifest = DatabaseBundleManifest.parse(readObjectText(paths.manifestFile))
+        require(expected == null || manifest == expected) { "database_handle_identity_changed" }
         require(manifest.schemaVersion == "1.0") { "Unsupported database bundle schema" }
         require(manifest.authorizationPolicy == DatabaseBundleManifest.AUTHORIZATION_POLICY) {
             "Unsupported database authorization policy"
@@ -29,6 +33,11 @@ object DatabaseBundleValidator {
         }
         manifest.paths.forEach { (_, relative) -> paths.resolve(relative) }
 
+        return manifest
+    }
+
+    internal fun validate(paths: DatabaseDataPaths, startup: ApkDatabaseStartup?): ValidatedDatabaseBundle {
+        val manifest = verifyFiles(paths, startup?.manifest)
         fun required(name: String): File {
             val relative = manifest.paths[name] ?: error("Missing database path: $name")
             require(relative in manifest.files) { "Unhashed database path: $name" }
@@ -79,8 +88,8 @@ object DatabaseBundleValidator {
         require(defaultCard["knowledge_scope"].asJsonObject("scope").stringValue("story_cutoff") == manifest.defaultStoryCutoff) {
             "Default character cutoff mismatch"
         }
-        val databaseHash = sha256(required("v2_database"))
-        val candidates = readObject(required("candidate_v2"))
+        val databaseHash = manifest.files.getValue(manifest.paths.getValue("v2_database"))
+        val candidates = startup?.candidates ?: readObject(required("candidate_v2"))
         validateExportIdentity(candidates, manifest, databaseHash, cutoffs, sourceSchema)
         require(candidates.stringValue("usage") == "candidate_only_not_character_knowledge") { "Unsafe candidate usage" }
         val parentRows = candidates["claims"].asJsonArray("candidate claims").map { it.asJsonObject("claim") }
@@ -88,15 +97,143 @@ object DatabaseBundleValidator {
         val parentsById = parentRows.associateBy { it.stringValue("claim_id") }
         require(parentIds.distinct().size == parentIds.size) { "Duplicate candidate claims" }
         parentRows.forEach { require(it.stringValue("event_id") in cutoffs) { "Unknown candidate event" } }
-        candidates["knowledge_edges"].asJsonArray("candidate edges").forEach { raw ->
-            val edge = raw.asJsonObject("candidate edge")
-            require(edge.stringValue("character_id") in characterIds && edge.stringValue("claim_id") in parentIds) {
-                "Invalid candidate edge"
-            }
-        }
         val proofRows = candidates["evidence"].asJsonArray("candidate evidence").map { it.asJsonObject("evidence") }
         val proofsById = proofRows.associateBy { it.stringValue("evidence_id") }
         require(proofsById.size == proofRows.size) { "Duplicate evidence ID" }
+        // The APK projection has only the reviewed proofs. All grants are still checked below.
+        val sourceLineCounts = startup?.sourceLineCounts ?: auditSource(
+            ::required, manifest, source, sourceSchema, databaseHash, candidates, parentsById,
+            characterIds, cutoffs, proofRows, proofsById,
+        )
+        if (startup != null) {
+            require(sourceSchema == "2.2.0" && manifest.supports("vector") &&
+                startup.index.size == parentIds.size &&
+                startup.index.semanticIndexId == readObject(required("semantic_index")).stringValue("index_id"))
+        }
+        val runtime = readObject(required("runtime_v2"))
+        validateExportIdentity(runtime, manifest, databaseHash, cutoffs, sourceSchema)
+        require(runtime.stringValue("authorization_policy") == manifest.authorizationPolicy) { "Runtime policy mismatch" }
+        val facts = runtime["claims"].asJsonArray("authorized claims").map { it.asJsonObject("authorized claim") }
+        val factsById = facts.associateBy { it.stringValue("claim_id") }
+        require(facts.isNotEmpty() && factsById.size == facts.size) { "Missing/duplicate authorized claims" }
+        val reviews = readObject(required("reviewed_facts"))
+        require(reviews.stringValue("dataset_id") == manifest.datasetId && reviews.stringValue("schema_version") == "1.0") {
+            "Reviews identity mismatch"
+        }
+        val reviewRows = reviews["facts"].asJsonArray("reviews").map { it.asJsonObject("review") }
+        val reviewsById = reviewRows.associateBy { it.stringValue("claim_id") }
+        require(reviewsById.size == reviewRows.size && reviewsById.keys == factsById.keys) { "Review / export ID mismatch" }
+        if (sourceSchema == "2.2.0") {
+            val prior = readObject(required("prior_reviews"))
+            require(prior.stringValue("dataset_id") == manifest.datasetId && prior.stringValue("schema_version") == "1.0") {
+                "V2.2 prior review identity mismatch"
+            }
+            val priorRows = prior["facts"].asJsonArray("prior reviews").map { it.asJsonObject("prior review") }
+            val priorById = priorRows.associateBy { it.stringValue("claim_id") }
+            require(priorById.size == priorRows.size && priorById.keys == reviewsById.keys) { "V2.2 prior review inventory mismatch" }
+            reviewRows.forEach { review ->
+                val original = priorById.getValue(review.stringValue("claim_id"))
+                val migration = review["migration"].asJsonObject("review migration")
+                val ignored = setOf("parent_claim_id", "evidence_id", "migration")
+                require(review.filterKeys { it !in ignored } == original.filterKeys { it !in ignored } &&
+                    migration.stringValue("old_parent_claim_id") == original.stringValue("parent_claim_id") &&
+                    migration.stringValue("old_evidence_id") == original.stringValue("evidence_id") &&
+                    migration.stringValue("new_parent_claim_id") == review.stringValue("parent_claim_id") &&
+                    migration.stringValue("new_evidence_id") == review.stringValue("evidence_id") &&
+                    migration.stringValue("source_sqlite_sha256") == databaseHash &&
+                    migration.stringValue("method") == "unique_exact_prior_review_quote_and_source_lines" &&
+                    migration.stringValue("activation_basis") == "unchanged_prior_review_exact_quote_v1" &&
+                    migration.stringValue("human_independent_review") == "pending" &&
+                    migration["requires_independent_review_before_activation"] == false &&
+                    migration["knowledge_basis_preserved"] == true) { "V2.2 prior review migration mismatch" }
+            }
+        }
+        facts.forEach { fact ->
+            val review = reviewsById.getValue(fact.stringValue("claim_id"))
+            val proof = proofsById[fact.stringValue("evidence_id")] ?: error("Unknown reviewed evidence")
+            val parent = parentsById.getValue(fact.stringValue("parent_claim_id"))
+            require(fact.stringValue("statement").length in 1..120 && fact.stringValue("claim_scope") == "story") {
+                "Non-atomic authorized statement"
+            }
+            require(fact.stringValue("parent_claim_id") in parentIds && fact.stringValue("event_id") in cutoffs) {
+                "Invalid authorized parent/event"
+            }
+            require(fact.stringValue("source_tier") == "canon" && fact.stringValue("canon_status") == "accepted" &&
+                fact.stringValue("verification_status") == "source_span_verified") { "Unsupported source policy" }
+            val audit = fact["authorization_review"].asJsonObject("authorization review")
+            require(audit.stringValue("review_method") == "dialogue_context_inspection" &&
+                audit.stringValue("reviewed_by").isNotBlank() && audit.stringValue("knowledge_basis").length >= 10) {
+                "Missing explicit epistemic review"
+            }
+            require(review.stringValue("statement") == fact.stringValue("statement") &&
+                review.stringValue("parent_claim_id") == fact.stringValue("parent_claim_id") &&
+                review.stringValue("evidence_id") == fact.stringValue("evidence_id") &&
+                review.number("line_end") == fact.number("valid_from_sequence")) { "Review / authorized fact mismatch" }
+            require(proof.stringValue("claim_id") == parent.stringValue("claim_id") &&
+                parent.stringValue("event_id") == fact.stringValue("event_id") &&
+                review.number("line_start") >= proof.number("line_start") &&
+                review.number("line_end") >= review.number("line_start") &&
+                review.number("line_end") <= proof.number("line_end")) { "Reviewed evidence range mismatch" }
+            val lines = parent.stringValue("statement").lines()
+            val offset = proof.number("line_start").toInt()
+            val quote = lines.subList(review.number("line_start").toInt() - offset,
+                review.number("line_end").toInt() - offset + 1).joinToString("\n").trim()
+            require(quote == review.stringValue("quote")) { "Reviewed source quote mismatch" }
+        }
+        val edges = runtime["knowledge_edges"].asJsonArray("authorized edges").map { it.asJsonObject("edge") }
+        require(edges.map { it.stringValue("claim_id") }.toSet() == factsById.keys && edges.size == facts.size) {
+            "Authorized facts / edges mismatch"
+        }
+        edges.forEach { edge ->
+            val id = edge.stringValue("claim_id")
+            val fact = factsById.getValue(id)
+            val review = reviewsById.getValue(id)
+            require(edge.stringValue("character_id") in characterIds &&
+                edge.stringValue("character_id") == review.stringValue("character_id") &&
+                edge.stringValue("belief_status") == "believed" &&
+                edge.stringValue("acquisition_method") in setOf("direct", "witnessed", "reported", "inferred") &&
+                edge.stringValue("acquisition_method") == review.stringValue("acquisition_method")) { "Unsafe knowledge grant" }
+            require(edge.stringValue("acquired_at_event") == fact.stringValue("event_id") &&
+                edge.number("acquired_sequence") == fact.number("valid_from_sequence") &&
+                edge.number("acquired_sequence") <= cutoffs.getValue(fact.stringValue("event_id"))) { "Unsafe acquisition time" }
+        }
+        if (startup != null) {
+            require(manifest.embedding == DatabaseVectorContractValidator.embedding)
+        } else if (manifest.supports("vector")) {
+            DatabaseVectorContractValidator.validate(readObject(required("vector_index")), manifest,
+                databaseHash, parentRows, proofRows, facts, reviewRows)
+        } else {
+            require(manifest.embedding.isEmpty() && "vector_index" !in manifest.paths) { "Vector artifact/capability mismatch" }
+        }
+        val authorized = edges.map { edge ->
+            val fact = factsById.getValue(edge.stringValue("claim_id"))
+            DatabaseAuthorizedFact(fact.stringValue("claim_id"), fact.stringValue("statement"),
+                edge.stringValue("character_id"), edge.number("acquired_sequence").toLong(),
+                edge.stringValue("acquisition_method"))
+        }
+        return ValidatedDatabaseBundle(paths, manifest, characterIds.toSet(), cutoffs, authorized,
+            parentIds.size, parentIds.toSet(), sourceLineCounts)
+    }
+
+    private fun auditSource(
+        required: (String) -> File,
+        manifest: DatabaseBundleManifest,
+        source: Map<String, Any?>,
+        sourceSchema: String,
+        databaseHash: String,
+        candidates: Map<String, Any?>,
+        parentsById: Map<String, Map<String, Any?>>,
+        characterIds: List<String>,
+        cutoffs: Map<String, Long>,
+        proofRows: List<Map<String, Any?>>,
+        proofsById: Map<String, Map<String, Any?>>,
+    ): Map<String, Int> {
+        candidates["knowledge_edges"].asJsonArray("candidate edges").forEach { raw ->
+            val edge = raw.asJsonObject("candidate edge")
+            require(edge.stringValue("character_id") in characterIds && edge.stringValue("claim_id") in parentsById) {
+                "Invalid candidate edge"
+            }
+        }
         if (sourceSchema == "2.2.0") {
             val edgeRows = candidates["knowledge_edges"].asJsonArray("source edges").map { it.asJsonObject("source edge") }
             require(edgeRows.map { it.stringValue("knowledge_edge_id") }.toSet().size == edgeRows.size) { "Duplicate V2.2 source edge" }
@@ -208,107 +345,7 @@ object DatabaseBundleValidator {
                     kotlin.math.abs(vector.sumOf { (it as Double) * it } - 1.0) < 0.00001) { "Invalid BGE evidence vector" }
             }
         }
-        val runtime = readObject(required("runtime_v2"))
-        validateExportIdentity(runtime, manifest, databaseHash, cutoffs, sourceSchema)
-        require(runtime.stringValue("authorization_policy") == manifest.authorizationPolicy) { "Runtime policy mismatch" }
-        val facts = runtime["claims"].asJsonArray("authorized claims").map { it.asJsonObject("authorized claim") }
-        val factsById = facts.associateBy { it.stringValue("claim_id") }
-        require(facts.isNotEmpty() && factsById.size == facts.size) { "Missing/duplicate authorized claims" }
-        val reviews = readObject(required("reviewed_facts"))
-        require(reviews.stringValue("dataset_id") == manifest.datasetId && reviews.stringValue("schema_version") == "1.0") {
-            "Reviews identity mismatch"
-        }
-        val reviewRows = reviews["facts"].asJsonArray("reviews").map { it.asJsonObject("review") }
-        val reviewsById = reviewRows.associateBy { it.stringValue("claim_id") }
-        require(reviewsById.size == reviewRows.size && reviewsById.keys == factsById.keys) { "Review / export ID mismatch" }
-        if (sourceSchema == "2.2.0") {
-            val prior = readObject(required("prior_reviews"))
-            require(prior.stringValue("dataset_id") == manifest.datasetId && prior.stringValue("schema_version") == "1.0") {
-                "V2.2 prior review identity mismatch"
-            }
-            val priorRows = prior["facts"].asJsonArray("prior reviews").map { it.asJsonObject("prior review") }
-            val priorById = priorRows.associateBy { it.stringValue("claim_id") }
-            require(priorById.size == priorRows.size && priorById.keys == reviewsById.keys) { "V2.2 prior review inventory mismatch" }
-            reviewRows.forEach { review ->
-                val original = priorById.getValue(review.stringValue("claim_id"))
-                val migration = review["migration"].asJsonObject("review migration")
-                val ignored = setOf("parent_claim_id", "evidence_id", "migration")
-                require(review.filterKeys { it !in ignored } == original.filterKeys { it !in ignored } &&
-                    migration.stringValue("old_parent_claim_id") == original.stringValue("parent_claim_id") &&
-                    migration.stringValue("old_evidence_id") == original.stringValue("evidence_id") &&
-                    migration.stringValue("new_parent_claim_id") == review.stringValue("parent_claim_id") &&
-                    migration.stringValue("new_evidence_id") == review.stringValue("evidence_id") &&
-                    migration.stringValue("source_sqlite_sha256") == databaseHash &&
-                    migration.stringValue("method") == "unique_exact_prior_review_quote_and_source_lines" &&
-                    migration.stringValue("activation_basis") == "unchanged_prior_review_exact_quote_v1" &&
-                    migration.stringValue("human_independent_review") == "pending" &&
-                    migration["requires_independent_review_before_activation"] == false &&
-                    migration["knowledge_basis_preserved"] == true) { "V2.2 prior review migration mismatch" }
-            }
-        }
-        facts.forEach { fact ->
-            val review = reviewsById.getValue(fact.stringValue("claim_id"))
-            val proof = proofsById[fact.stringValue("evidence_id")] ?: error("Unknown reviewed evidence")
-            val parent = parentsById.getValue(fact.stringValue("parent_claim_id"))
-            require(fact.stringValue("statement").length in 1..120 && fact.stringValue("claim_scope") == "story") {
-                "Non-atomic authorized statement"
-            }
-            require(fact.stringValue("parent_claim_id") in parentIds && fact.stringValue("event_id") in cutoffs) {
-                "Invalid authorized parent/event"
-            }
-            require(fact.stringValue("source_tier") == "canon" && fact.stringValue("canon_status") == "accepted" &&
-                fact.stringValue("verification_status") == "source_span_verified") { "Unsupported source policy" }
-            val audit = fact["authorization_review"].asJsonObject("authorization review")
-            require(audit.stringValue("review_method") == "dialogue_context_inspection" &&
-                audit.stringValue("reviewed_by").isNotBlank() && audit.stringValue("knowledge_basis").length >= 10) {
-                "Missing explicit epistemic review"
-            }
-            require(review.stringValue("statement") == fact.stringValue("statement") &&
-                review.stringValue("parent_claim_id") == fact.stringValue("parent_claim_id") &&
-                review.stringValue("evidence_id") == fact.stringValue("evidence_id") &&
-                review.number("line_end") == fact.number("valid_from_sequence")) { "Review / authorized fact mismatch" }
-            require(proof.stringValue("claim_id") == parent.stringValue("claim_id") &&
-                parent.stringValue("event_id") == fact.stringValue("event_id") &&
-                review.number("line_start") >= proof.number("line_start") &&
-                review.number("line_end") >= review.number("line_start") &&
-                review.number("line_end") <= proof.number("line_end")) { "Reviewed evidence range mismatch" }
-            val lines = parent.stringValue("statement").lines()
-            val offset = proof.number("line_start").toInt()
-            val quote = lines.subList(review.number("line_start").toInt() - offset,
-                review.number("line_end").toInt() - offset + 1).joinToString("\n").trim()
-            require(quote == review.stringValue("quote")) { "Reviewed source quote mismatch" }
-        }
-        val edges = runtime["knowledge_edges"].asJsonArray("authorized edges").map { it.asJsonObject("edge") }
-        require(edges.map { it.stringValue("claim_id") }.toSet() == factsById.keys && edges.size == facts.size) {
-            "Authorized facts / edges mismatch"
-        }
-        edges.forEach { edge ->
-            val id = edge.stringValue("claim_id")
-            val fact = factsById.getValue(id)
-            val review = reviewsById.getValue(id)
-            require(edge.stringValue("character_id") in characterIds &&
-                edge.stringValue("character_id") == review.stringValue("character_id") &&
-                edge.stringValue("belief_status") == "believed" &&
-                edge.stringValue("acquisition_method") in setOf("direct", "witnessed", "reported", "inferred") &&
-                edge.stringValue("acquisition_method") == review.stringValue("acquisition_method")) { "Unsafe knowledge grant" }
-            require(edge.stringValue("acquired_at_event") == fact.stringValue("event_id") &&
-                edge.number("acquired_sequence") == fact.number("valid_from_sequence") &&
-                edge.number("acquired_sequence") <= cutoffs.getValue(fact.stringValue("event_id"))) { "Unsafe acquisition time" }
-        }
-        if (manifest.supports("vector")) {
-            DatabaseVectorContractValidator.validate(readObject(required("vector_index")), manifest,
-                databaseHash, parentRows, proofRows, facts, reviewRows)
-        } else {
-            require(manifest.embedding.isEmpty() && "vector_index" !in manifest.paths) { "Vector artifact/capability mismatch" }
-        }
-        val authorized = edges.map { edge ->
-            val fact = factsById.getValue(edge.stringValue("claim_id"))
-            DatabaseAuthorizedFact(fact.stringValue("claim_id"), fact.stringValue("statement"),
-                edge.stringValue("character_id"), edge.number("acquired_sequence").toLong(),
-                edge.stringValue("acquisition_method"))
-        }
-        return ValidatedDatabaseBundle(paths, manifest, characterIds.toSet(), cutoffs, authorized,
-            parentIds.size, parentIds.toSet(), documents.mapValues { (_, lines) -> lines.size })
+        return documents.mapValues { (_, lines) -> lines.size }
     }
 
     private fun validateExportIdentity(
@@ -340,7 +377,7 @@ object DatabaseBundleValidator {
     private fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            val buffer = ByteArray(128 * 1024)
             while (true) {
                 val size = input.read(buffer)
                 if (size < 0) break

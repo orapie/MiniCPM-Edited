@@ -1,9 +1,12 @@
 package com.example.minicpm_v_demo
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import android.view.View
 import android.widget.ScrollView
@@ -44,6 +47,7 @@ class ModelManagerActivity : AppCompatActivity() {
         val status: TextView = root.findViewById(R.id.tv_model_status)
         val downloadStatus: TextView = root.findViewById(R.id.tv_download_status)
         val download: MaterialButton = root.findViewById(R.id.btn_download)
+        val wifiSettings: MaterialButton = root.findViewById(R.id.btn_wifi_settings)
         val load: MaterialButton = root.findViewById(R.id.btn_load_model)
         val delete: MaterialButton = root.findViewById(R.id.btn_delete_model)
         val progress: LinearProgressIndicator = root.findViewById(R.id.progress_download)
@@ -131,6 +135,15 @@ class ModelManagerActivity : AppCompatActivity() {
         updateLoadButtonState()
         observeEngineState()
         observeDownloadStatus()
+        for (controls in listOf(agentA, agentB)) {
+            controls.wifiSettings.setOnClickListener {
+                try {
+                    startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                } catch (_: ActivityNotFoundException) {
+                    startActivity(Intent(Settings.ACTION_SETTINGS))
+                }
+            }
+        }
         updateLanguageDisplay()
 
         agentB.download.setOnClickListener { onDownloadClicked(harness.getSelectedModel()) }
@@ -368,17 +381,24 @@ class ModelManagerActivity : AppCompatActivity() {
     }
 
     private fun updateButtons(controls: ModelControls, exists: Boolean, loaded: Boolean, modelId: String, busy: Boolean) {
-        val download = ModelDownloadController.statuses.value[modelId] as? ModelDownloadController.Status.Active
+        val status = ModelDownloadController.statuses.value[modelId]
+        val download = status as? ModelDownloadController.Status.Active
+        val networkFailure = !exists && status is ModelDownloadController.Status.NetworkFailure
         val canCancel = download is ModelDownloadController.Status.Running
-        controls.download.setText(if (download == null) R.string.download else R.string.cancel_download)
+        controls.download.setText(when {
+            download != null -> R.string.cancel_download
+            networkFailure -> R.string.download_retry
+            else -> R.string.download
+        })
         controls.download.isEnabled = canCancel || (!busy && !exists && download == null)
         controls.load.isEnabled = exists && !busy && download == null
         controls.delete.isVisible = exists
         controls.delete.isEnabled = !busy && download == null
         controls.progress.isVisible = download != null
-        controls.status.isVisible = download == null
-        controls.downloadStatus.isVisible = download != null
-        controls.downloadStatus.text = download?.message(this)
+        controls.status.isVisible = download == null && !networkFailure
+        controls.wifiSettings.isVisible = networkFailure
+        controls.downloadStatus.isVisible = download != null || networkFailure
+        controls.downloadStatus.text = status?.message(this)
         controls.load.setText(when {
             exists && loaded -> R.string.reload_model
             exists -> R.string.load_model
@@ -436,7 +456,10 @@ class ModelManagerActivity : AppCompatActivity() {
                     updateLoadButtonState()
                     updateAttributionControls()
                     statuses.forEach { (modelId, status) ->
-                        if (status is ModelDownloadController.Status.Finished) {
+                        // Keep actionable network errors inline until this model is retried.
+                        if (status is ModelDownloadController.Status.Finished &&
+                            status !is ModelDownloadController.Status.NetworkFailure
+                        ) {
                             val modelName = harness.availableModels().find { it.id == modelId }?.displayName ?: modelId
                             val message = getString(R.string.download_model_message, modelName, status.message(this@ModelManagerActivity))
                             Toast.makeText(this@ModelManagerActivity, message, Toast.LENGTH_SHORT).show()

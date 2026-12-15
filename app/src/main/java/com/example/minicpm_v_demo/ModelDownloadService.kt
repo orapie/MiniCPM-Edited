@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
+import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.minicpm_v_demo.harness.HarnessModelRegistry
@@ -115,7 +116,7 @@ class ModelDownloadService : Service() {
             throw error
         } catch (error: Exception) {
             Log.e(TAG, "Download failed for $id", error)
-            result = ModelDownloadController.Status.Failed(error.message ?: error.javaClass.simpleName)
+            result = ModelDownloadController.failureFor(error)
         } finally {
             jobs.remove(id)
             ModelDownloadController.setStatus(id, result)
@@ -300,6 +301,7 @@ object ModelDownloadController {
         data object Completed : Finished
         data object Cancelled : Finished
         data class Failed(val reason: String) : Finished
+        data class NetworkFailure(@StringRes val reasonRes: Int) : Finished
 
         fun message(context: Context): String = when (this) {
             Starting -> context.getString(R.string.download_preparing)
@@ -308,7 +310,16 @@ object ModelDownloadController {
             Completed -> context.getString(R.string.download_complete_status)
             Cancelled -> context.getString(R.string.download_cancelled)
             is Failed -> context.getString(R.string.download_failed, reason)
+            is NetworkFailure -> context.getString(R.string.download_failed, context.getString(reasonRes))
         }
+    }
+
+    internal fun failureFor(error: Exception): Status.Finished = when {
+        ModelDownloadChecks.isCertificateFailure(error) ->
+            Status.NetworkFailure(R.string.download_certificate_error)
+        error is ModelDownloadChecks.UnexpectedContent ->
+            Status.NetworkFailure(R.string.download_unexpected_content)
+        else -> Status.Failed(error.message ?: error.javaClass.simpleName)
     }
 
     private val _statuses = MutableStateFlow<Map<String, Status>>(emptyMap())

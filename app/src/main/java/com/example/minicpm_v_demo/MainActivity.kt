@@ -139,7 +139,7 @@ class MainActivity : AppCompatActivity() {
         sessionStore = sessionStoreFor(null)
         memoryStore = MemoryStore(harnessPaths)
 
-        setContentView(R.layout.activity_main)
+        setContentView(R.layout.minicpm_activity_main)
 
         // Edge-to-edge: pad the root content for status/nav bars and the IME
         // so the bottom input bar follows the soft keyboard up. Without this,
@@ -706,7 +706,7 @@ class MainActivity : AppCompatActivity() {
                 val store = sessionStoreFor(bundle)
                 val (recent, cards) = withContext(Dispatchers.IO) {
                     val orchestrator = AndroidRagOrchestrator.fromBundle(
-                        bundle, File(filesDir, "program/prompts/roleplay_system.prompt"),
+                        bundle, File(miniCpmRoot, "program/prompts/roleplay_system.prompt"),
                         com.example.minicpm_v_demo.harness.rag.VectorRetrievalFeatureFlags.from(applicationContext),
                         LocalAttributionRewriteService(applicationContext, isForegroundRuntimeReady = {
                             harness.state.value is LlamaState.ModelReady
@@ -1460,7 +1460,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         ragOrchestrator?.let { previous -> Thread({ previous.close() }, "rag-encoder-close").start() }
         ragOrchestrator = null
-        if (isFinishing && !isLocaleRestart) {
+        if (isFinishing && !isLocaleRestart && !BuildConfig.MINICPM_EMBEDDED) {
             harness.destroy()
         }
         super.onDestroy()

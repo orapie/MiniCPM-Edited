@@ -154,7 +154,11 @@ class ModelManagerActivity : AppCompatActivity() {
         agentA.delete.setOnClickListener {
             confirmDeleteModel(attributionModelStore.getSelectedEntry().model, isAgentA = true)
         }
-        findViewById<View>(R.id.btn_language).setOnClickListener { showLanguagePicker() }
+        findViewById<View>(R.id.btn_language).apply {
+            // AppCompat's language switch affects the whole host process.
+            if (BuildConfig.MINICPM_EMBEDDED) visibility = View.GONE
+            else setOnClickListener { showLanguagePicker() }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

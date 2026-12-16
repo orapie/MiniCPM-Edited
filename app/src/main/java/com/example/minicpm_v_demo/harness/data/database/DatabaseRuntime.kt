@@ -1,5 +1,7 @@
 package com.example.minicpm_v_demo.harness.data.database
 
+import com.example.minicpm_v_demo.miniCpmRoot
+
 import android.content.Context
 import android.util.Log
 
@@ -14,12 +16,12 @@ object DatabaseRuntime {
     @Synchronized
     fun initialize(context: Context): DatabaseInstallResult = turnGate.atBoundary {
         installation = null
-        DatabaseBundleInstaller(context.filesDir).install(ApkDatabaseBundleSource(context.assets)) { stage, error ->
+        DatabaseBundleInstaller(context.miniCpmRoot).install(ApkDatabaseBundleSource(context.assets)) { stage, error ->
             Log.e("DatabaseInstallation", "Failed at $stage", error)
         }.also { result ->
             installation = result
             if (result is DatabaseInstallResult.Ready) {
-                runCatching { LegacyHarnessCleanup(context.filesDir).run(databaseReady = true) }
+                runCatching { LegacyHarnessCleanup(context.miniCpmRoot).run(databaseReady = true) }
                     .onFailure { Log.w("DatabaseRuntime", "Legacy asset cleanup deferred", it) }
             }
         }

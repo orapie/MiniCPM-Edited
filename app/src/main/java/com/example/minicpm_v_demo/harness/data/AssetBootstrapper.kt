@@ -1,5 +1,7 @@
 package com.example.minicpm_v_demo.harness.data
 
+import com.example.minicpm_v_demo.miniCpmRoot
+
 import android.content.Context
 import com.example.minicpm_v_demo.harness.data.database.DatabaseInstallResult
 import com.example.minicpm_v_demo.harness.data.database.DatabaseRuntime
@@ -54,7 +56,7 @@ object AssetBootstrapper {
             "prompts/compact_roleplay_system.prompt",
         )
         programAssets.forEach { relative ->
-            val target = File(context.filesDir, "program/$relative")
+            val target = File(context.miniCpmRoot, "program/$relative")
             check(target.parentFile?.let { it.isDirectory || it.mkdirs() } == true)
             context.assets.open(relative).use { input -> target.outputStream().use { input.copyTo(it) } }
         }

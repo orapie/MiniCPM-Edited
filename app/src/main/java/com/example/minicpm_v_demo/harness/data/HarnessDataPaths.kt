@@ -1,5 +1,7 @@
 package com.example.minicpm_v_demo.harness.data
 
+import com.example.minicpm_v_demo.miniCpmRoot
+
 import android.content.Context
 import java.io.File
 
@@ -22,6 +24,6 @@ data class HarnessDataPaths(val rootDir: File) {
 
     companion object {
         fun from(context: Context): HarnessDataPaths =
-            HarnessDataPaths(File(context.filesDir, "harness"))
+            HarnessDataPaths(File(context.miniCpmRoot, "harness"))
     }
 }

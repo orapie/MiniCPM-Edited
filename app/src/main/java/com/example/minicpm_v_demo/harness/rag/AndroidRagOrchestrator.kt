@@ -1,5 +1,7 @@
 package com.example.minicpm_v_demo.harness.rag
 
+import com.example.minicpm_v_demo.miniCpmRoot
+
 import android.content.Context
 import com.example.minicpm_v_demo.harness.ContentFingerprint
 import com.example.minicpm_v_demo.harness.HarnessModelFamily
@@ -771,7 +773,7 @@ class AndroidRagOrchestrator(
 
         fun fromContext(context: Context): AndroidRagOrchestrator {
             return fromBundle(DatabaseRuntime.requireBundle(),
-                File(context.filesDir, "program/prompts/roleplay_system.prompt"),
+                File(context.miniCpmRoot, "program/prompts/roleplay_system.prompt"),
                 VectorRetrievalFeatureFlags.from(context.applicationContext))
         }
 

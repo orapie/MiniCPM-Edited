@@ -10,6 +10,10 @@
 local.properties
 
 app/build/
+sdk/build/
+sdk-release/
+sdk-demo/build/
+sdk-demo/libs/
 app/.cxx/
 .kotlin/
 

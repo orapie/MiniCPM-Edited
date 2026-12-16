@@ -116,6 +116,7 @@ android {
 
     defaultConfig {
         applicationId = "com.example.minicpm_v_demo"
+        buildConfigField("boolean", "MINICPM_EMBEDDED", "false")
         minSdk = 24
         targetSdk = 36
         versionCode = 18
@@ -206,6 +207,7 @@ android {
         }
     }
     buildFeatures {
+        buildConfig = true
         viewBinding = true
     }
 

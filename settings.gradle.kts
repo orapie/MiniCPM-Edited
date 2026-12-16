@@ -31,3 +31,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "MiniCPM-Edited"
 include(":app")
+include(":sdk")

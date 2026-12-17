@@ -24,7 +24,7 @@
         "old_evidence_id": "evidence-evt-001",
         "old_parent_claim_id": "claim-evt-001",
         "requires_independent_review_before_activation": false,
-        "source_sqlite_sha256": "45c3ddedf21d72ad0399821f40a900632d845a77c2b9005d30bdf65627bd98c9"
+        "source_sqlite_sha256": "9804eda55fb543619bba85b1a7cd44f9d730c6f78431220be5be530aadf80bd7"
       },
       "parent_claim_id": "claim-d7147e05fd33fc6d",
       "quote": "“我是罗辑，杨冬的高中同学，您这是……”",
@@ -57,7 +57,7 @@
         "old_evidence_id": "evidence-evt-001",
         "old_parent_claim_id": "claim-evt-001",
         "requires_independent_review_before_activation": false,
-        "source_sqlite_sha256": "45c3ddedf21d72ad0399821f40a900632d845a77c2b9005d30bdf65627bd98c9"
+        "source_sqlite_sha256": "9804eda55fb543619bba85b1a7cd44f9d730c6f78431220be5be530aadf80bd7"
       },
       "parent_claim_id": "claim-f9ca52dda058f914",
       "quote": "“以前是，现在我在大学里教社会学，就在您那所学校，不过我去时您已经退休了。”",
@@ -91,7 +91,7 @@
         "old_evidence_id": "evidence-evt-002",
         "old_parent_claim_id": "claim-evt-002",
         "requires_independent_review_before_activation": false,
-        "source_sqlite_sha256": "45c3ddedf21d72ad0399821f40a900632d845a77c2b9005d30bdf65627bd98c9"
+        "source_sqlite_sha256": "9804eda55fb543619bba85b1a7cd44f9d730c6f78431220be5be530aadf80bd7"
       },
       "parent_claim_id": "claim-999a75f75d5d90b6",
       "quote": "“第一，生存是文明的第一需要；第二，文明不断增长和扩张，但宇宙中的物质总量保持不变。”",

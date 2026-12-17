@@ -6,6 +6,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from portable_paths import portable_path
+
 
 BUILDER_ROOT = Path(__file__).resolve().parents[1]
 DATA_ROOT = BUILDER_ROOT.parent / "database"
@@ -100,7 +102,7 @@ def audit(database: Path) -> dict[str, Any]:
             "approved_without_verified_span": scalar(db, "SELECT count(*) FROM knowledge_edges WHERE authorization_status='approved' AND source_verification_status!='verified_span'"),
         }
         return {
-            "database": str(database.resolve()),
+            "database": portable_path(database),
             "file_bytes": database.stat().st_size,
             "storage_layers": {
                 "source_and_scenes": ["documents", "scenes"],

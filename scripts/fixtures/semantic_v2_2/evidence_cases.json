@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "dataset_id": "three_body_2",
-  "sqlite_sha256": "45c3ddedf21d72ad0399821f40a900632d845a77c2b9005d30bdf65627bd98c9",
+  "sqlite_sha256": "9804eda55fb543619bba85b1a7cd44f9d730c6f78431220be5be530aadf80bd7",
   "split_policy": "按目标角色和证据 scene_id 分组隔离；本初始样本仅采用 entity_ids 互不重叠的正例；同义改写归同组。标签由 Codex 对照来源初审，尚未经独立人工角色知情审核。",
   "limits": [
     "相关证据非穷举；不能将未标出的候选一律计为错误",

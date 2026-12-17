@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
+from portable_paths import portable_path
 from query_evidence import DEFAULT_DATABASE, retrieve
 
 
@@ -53,7 +54,7 @@ def main() -> None:
             "recall_by_group": {group: round(group_passed[group] / group_total[group], 4) for group in group_total},
             "details": details,
         }
-    report = {"database": str(args.database.resolve()), "knowledge_policy": "approved", "runs": runs}
+    report = {"database": portable_path(args.database), "knowledge_policy": "approved", "runs": runs}
     rendered = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

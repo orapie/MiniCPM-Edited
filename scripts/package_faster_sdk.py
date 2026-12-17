@@ -11,6 +11,7 @@ import sys
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile, ZIP_DEFLATED, ZIP_STORED
 
+from verify_artifact_paths import check_archive, verify_paths
 from verify_database_apk import verify
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,6 +86,7 @@ def check_demo(aar, result):
     metadata = json.loads((apk_dir / "output-metadata.json").read_text(encoding="utf-8"))
     apk = apk_dir / metadata["elements"][0]["outputFile"]
     manifest = DEMO / "build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml"
+    verify_paths(apk)
     check_manifest(manifest.read_bytes(), True)
     with ZipFile(apk) as host, ZipFile(aar) as sdk:
         require(host.testzip() is None, "Demo CRC error")
@@ -109,7 +111,8 @@ def source_files():
              "llama.cpp-omni/CONTRIBUTING.md"]
     files += ["scripts/" + name + ".py" for name in (
         "prepare_database_bundle", "prepare_database_v22", "prepare_v22_migration",
-        "audit_semantic_database", "v22_evidence_projection", "verify_database_apk", "package_faster_sdk")]
+        "audit_semantic_database", "v22_evidence_projection", "verify_database_apk",
+        "verify_artifact_paths", "package_faster_sdk")]
     for name in files:
         yield ROOT / name
     folders = ["gradle", "app/src/main", "sdk/src/main", "sdk-demo/src/main", "database"]
@@ -122,7 +125,7 @@ def source_files():
             if any(part in {".git", ".gradle", ".cxx", "__pycache__", "jniLibs", "build-llama", "build-mtmd"}
                    for part in relative.parts):
                 continue
-            if path.name in {"local.properties", ".env"} or path.suffix.lower() in {
+            if path.name in {"local.properties", ".env", ".DS_Store"} or path.suffix.lower() in {
                 ".gguf", ".jks", ".keystore", ".key", ".pem", ".pyc", ".log", ".apk", ".aar"
             }:
                 continue
@@ -143,7 +146,7 @@ def package(aar, result):
         z.write(inventory, "verification.json")
         z.writestr("SHA256SUMS.txt", result["aar_sha256"] + "  sdk-demo/libs/" + AAR + "\n")
     with ZipFile(bundle) as z:
-        require(z.testzip() is None, "Handoff ZIP CRC error")
+        check_archive(z)  # Reads every entry and verifies its CRC, including nested packages.
         require(hashlib.sha256(z.read("sdk-demo/libs/" + AAR)).hexdigest() == result["aar_sha256"],
                 "Handoff AAR mismatch")
     checks = "".join(f"{digest(p)}  {p.name}\n" for p in (OUT / AAR, bundle, inventory, OUT / "SDK_HANDOFF.md"))

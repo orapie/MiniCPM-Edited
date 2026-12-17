@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from portable_paths import portable_path
+
 
 BUILDER_ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY_ROOT = BUILDER_ROOT.parent
@@ -154,14 +156,14 @@ def generate_three_body_cards(source: Path, output: Path) -> None:
         card = build_card(npc_id, profile, lines)
         cards.append(card)
         (output / f"{npc_id}.json").write_text(json.dumps(card, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    report = ["# 《三体Ⅱ：黑暗森林》角色卡", "", f"- 原文：`{source}`", f"- 角色数：{len(cards)}", "- 证据引用使用原始 TXT 的稳定行号。", ""]
+    report = ["# 《三体Ⅱ：黑暗森林》角色卡", "", f"- 原文：`{portable_path(source)}`", f"- 角色数：{len(cards)}", "- 证据引用使用原始 TXT 的稳定行号。", ""]
     for card in cards:
         identity = card["identity_core"]
         report += [f"## {identity['name']}（{card['npc_id']}）", "", f"- 定位：{identity['worldview_position']}", f"- 心理特征：{len(identity['psychological_traits'])} 条", f"- 关系：{len(card['relationships'])} 条", ""]
     report_path = output.parent / "reports" / "character_cards.md"
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text("\n".join(report), encoding="utf-8")
-    print(json.dumps({"source": str(source.resolve()), "output": str(output.resolve()), "characters": [card["npc_id"] for card in cards]}, ensure_ascii=False, indent=2))
+    print(json.dumps({"source": portable_path(source), "output": portable_path(output), "characters": [card["npc_id"] for card in cards]}, ensure_ascii=False, indent=2))
 
 
 def parse_args() -> argparse.Namespace:

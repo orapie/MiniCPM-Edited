@@ -9,9 +9,11 @@ import sys
 import zipfile
 
 from prepare_database_bundle import STARTUP_ASSET, check, require, startup_asset
+from verify_artifact_paths import verify_paths
 
 
 def verify(apk, source, program_source, report):
+    verify_paths(apk)
     manifest = check(source)
     with zipfile.ZipFile(apk) as archive:
         # AAPT may emit UTF-8 entry names without setting ZIP's UTF-8 flag.

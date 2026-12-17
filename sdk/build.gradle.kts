@@ -1,6 +1,7 @@
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.FileSystemOperations
 import javax.inject.Inject
+import com.android.build.api.artifact.SingleArtifact
 
 plugins {
     alias(libs.plugins.android.library)
@@ -91,6 +92,17 @@ val stageRes = tasks.register<StageSdkRes>("stageSdkRes") {
     output.set(layout.buildDirectory.dir("generated/sdkRes"))
 }
 androidComponents.onVariants { variant ->
+    val output = variant.artifacts.get(SingleArtifact.AAR)
+    val variantName = variant.name.replaceFirstChar { it.uppercase() }
+    val verifyPaths = tasks.register<Exec>("verify${variantName}HostPaths") {
+        group = "verification"
+        val checker = rootProject.file("scripts/verify_artifact_paths.py")
+        val python = providers.gradleProperty("databasePython").orElse("python3")
+        inputs.files(checker, output)
+        doFirst { commandLine(python.get(), checker, output.get().asFile) }
+    }
+    tasks.matching { it.name == "assemble$variantName" }.configureEach { dependsOn(verifyPaths) }
+
     variant.sources.kotlin?.addStaticSourceDirectory(appMain.resolve("java").absolutePath)
     variant.sources.res?.addGeneratedSourceDirectory(stageRes, StageSdkRes::output)
     variant.sources.assets?.addGeneratedSourceDirectory(stageAssets, StageAssets::output)

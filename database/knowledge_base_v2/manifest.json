@@ -3,7 +3,7 @@
   "knowledge_base_version": "v2",
   "title": "三体Ⅱ：黑暗森林",
   "build_mode": "three_layer_evidence_doc2query_style",
-  "source": "E:\\DuanCe\\MiniCPM-Edited\\raw_data\\three_body_2.txt",
+  "source": "raw_data/three_body_2.txt",
   "retrieval_design": {
     "layers": [
       "raw_scene",
@@ -28,7 +28,7 @@
       "acquisition_method",
       "confidence"
     ],
-    "cognition_override_file": "E:\\DuanCe\\MiniCPM-Edited\\three_body_2_kb_builder\\curation\\cognition_overrides.json",
+    "cognition_override_file": "three_body_2_kb_builder/curation/cognition_overrides.json",
     "applied_cognition_overrides": 1
   },
   "counts": {

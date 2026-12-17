@@ -62,7 +62,33 @@ if(NOT EXISTS ${LLAMA_SRC}/CMakeLists.txt)
 endif()
 message(STATUS "Using llama.cpp-omni source at: ${LLAMA_SRC}")
 
+# GGML_ASSERT embeds __FILE__ even in stripped Release libraries. Set these
+# before creating any targets so the app, SDK and native dependencies agree.
+if(ANDROID)
+    get_filename_component(REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE)
+    add_compile_options(
+        "-ffile-prefix-map=${REPO_ROOT}=."
+        "-ffile-prefix-map=${LLAMA_SRC}=llama.cpp-omni"
+        "-ffile-prefix-map=${CMAKE_BINARY_DIR}=build"
+        "-ffile-prefix-map=${CMAKE_ANDROID_NDK}=ndk"
+        "-ffile-compilation-dir=."
+    )
+    if(FETCHCONTENT_SOURCE_DIR_KLEIDIAI_DOWNLOAD)
+        add_compile_options("-ffile-prefix-map=${FETCHCONTENT_SOURCE_DIR_KLEIDIAI_DOWNLOAD}=kleidiai")
+    endif()
+endif()
+
 add_subdirectory(${LLAMA_SRC} ${CMAKE_BINARY_DIR}/build-llama)
+
+# NDK r27 emits OpenMP location strings outside the debug sections and
+# ignores prefix maps for them. Keep debug info for all other sources.
+if(ANDROID AND GGML_OPENMP)
+    set_property(SOURCE
+        "${LLAMA_SRC}/ggml/src/ggml-quants.c"
+        "${LLAMA_SRC}/ggml/src/ggml-cpu/ggml-cpu.c"
+        TARGET_DIRECTORY ggml-base ggml-cpu
+        APPEND PROPERTY COMPILE_OPTIONS -g0)
+endif()
 
 if(NOT DEFINED LLAMA_INSTALL_VERSION)
     set(LLAMA_INSTALL_VERSION "0.0.0")

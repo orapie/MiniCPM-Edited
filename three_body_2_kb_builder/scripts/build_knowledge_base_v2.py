@@ -9,6 +9,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Iterable
 
+from portable_paths import portable_path
+
 
 BUILDER_ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY_ROOT = BUILDER_ROOT.parent
@@ -486,7 +488,7 @@ def build(source: Path, cards_dir: Path, output: Path, scene_target_chars: int, 
 
     normalized = "\n".join(line.rstrip() for line in lines)
     document_id = stable_id("doc", source.name, normalized)
-    document = {"document_id": document_id, "source_id": source.name, "origin": str(source.resolve()), "source_tier": "canon", "sha256": hashlib.sha256(normalized.encode("utf-8")).hexdigest(), "line_count": len(lines), "char_count": len(normalized), "text": normalized}
+    document = {"document_id": document_id, "source_id": source.name, "origin": portable_path(source), "source_tier": "canon", "sha256": hashlib.sha256(normalized.encode("utf-8")).hexdigest(), "line_count": len(lines), "char_count": len(normalized), "text": normalized}
     scenes = segment_scenes(normalized, source.name, document_id, scene_target_chars)
 
     entities: list[dict[str, Any]] = []
@@ -608,7 +610,7 @@ def build(source: Path, cards_dir: Path, output: Path, scene_target_chars: int, 
         "knowledge_base_version": "v2",
         "title": "三体Ⅱ：黑暗森林",
         "build_mode": "three_layer_evidence_doc2query_style",
-        "source": str(source.resolve()),
+        "source": document["origin"],
         "retrieval_design": {
             "layers": ["raw_scene", "evidence_fragment", "retrieval_expression"],
             "answer_basis": ["evidence_unit.fact", "evidence_unit.quote"],
@@ -616,7 +618,7 @@ def build(source: Path, cards_dir: Path, output: Path, scene_target_chars: int, 
             "deduplication_key": "evidence_id",
             "questions_per_evidence": "3-5",
             "cognition": ["character_id", "acquired_at_event", "acquired_sequence", "acquisition_method", "confidence"],
-            "cognition_override_file": str(cognition_overrides.resolve()) if cognition_overrides.is_file() else None,
+            "cognition_override_file": portable_path(cognition_overrides) if cognition_overrides.is_file() else None,
             "applied_cognition_overrides": applied_cognition_overrides,
         },
         "counts": {"documents": 1, "scenes": len(scenes), "evidence_units": len(evidence_units), "retrieval_expressions": len(retrieval_expressions), "predicted_questions": sum(1 for item in retrieval_expressions if item["expression_type"] == "predicted_question"), "resolved_mentions": len(mentions), "entities": len(entities), "aliases": len(aliases), "events": len(events), "claims": len(claims), "evidence": len(evidence), "knowledge_edges": len(knowledge_edges), "approved_knowledge_edges": sum(1 for edge in knowledge_edges if edge["authorization_status"] == "approved"), "candidate_knowledge_edges": sum(1 for edge in knowledge_edges if edge["authorization_status"] == "candidate"), "relations": len(relations), "character_states": len(character_states), "snapshots": len(snapshots)},
@@ -627,7 +629,7 @@ def build(source: Path, cards_dir: Path, output: Path, scene_target_chars: int, 
     }
     write_json(output / "manifest.json", manifest)
     write_json(output / "quality" / "validation.json", manifest["validation"])
-    return {"version": "v2.2", "output_dir": str(output.resolve()), "sqlite": str(sqlite_path.resolve()), **manifest["counts"], **manifest["metrics"], "validation_passed": manifest["validation"]["passed"]}
+    return {"version": "v2.2", "output_dir": portable_path(output), "sqlite": portable_path(sqlite_path), **manifest["counts"], **manifest["metrics"], "validation_passed": manifest["validation"]["passed"]}
 
 
 def parse_args() -> argparse.Namespace:

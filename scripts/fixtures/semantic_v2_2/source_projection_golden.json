@@ -1,6 +1,6 @@
 {
   "schema": "v22-source-projection-golden-1",
-  "sqlite_sha256": "45c3ddedf21d72ad0399821f40a900632d845a77c2b9005d30bdf65627bd98c9",
+  "sqlite_sha256": "9804eda55fb543619bba85b1a7cd44f9d730c6f78431220be5be530aadf80bd7",
   "cases": [
     {
       "evidence_id": "evd-004794235409dfd8",

@@ -6,24 +6,24 @@
 
 - 接入方直接取 `sdk-demo/libs/minicpm-faster-arm64-v8a.aar`。拷到普通宿主的 `app/libs/`，照抄 `sdk-demo/build.gradle.kts` 的 dependencies 以及 ABI 和 noCompress 设置。不要同时引入旧版 AAR 或相同包名的源码模块。
 - 负责维护 SDK 的同事保留整个交接 ZIP。它包含构建所需的 Android 源码、知识库、原生依赖、Gradle Wrapper、校验脚本及独立 Demo。原始小说、离线知识库制作工具、测试集、签名文件和构建缓存不在交接 ZIP 中。完整开发和原 App 测试请用原 faster 工程。
-- 在 Windows 上解压到较短的英文目录，例如 `E:\mcpm`。运行 `Get-FileHash .\sdk-demo\libs\minicpm-faster-arm64-v8a.aar -Algorithm SHA256`，与解压目录的 SHA256SUMS.txt 对比。外层 sdk-release 目录的同名文件另含 ZIP 本身的校验值。
+- 在 Windows 上解压到较短的英文目录。运行 `Get-FileHash .\sdk-demo\libs\minicpm-faster-arm64-v8a.aar -Algorithm SHA256`，与解压目录的 SHA256SUMS.txt 对比。外层 sdk-release 目录的同名文件另含 ZIP 本身的校验值。
 
 ## 2. 配置与一键复现
 
 使用 JDK 21、Python 3.12、Android SDK Platform 36.1、NDK 27.0.12077973、SDK CMake 4.1.2。构建机已装 Build Tools 36.0.0、36.1.0、37.0.0。Wrapper 锁定 Gradle 9.5.0，AGP 9.3.2，Java 源码兼容级别 11。Python 打包脚本只用标准库。首次构建需能访问 Gradle 和 Maven 仓库，并在 Android Studio 的 SDK Manager 安装及接受相关组件许可。
 
-在根目录打开 PowerShell，前两行改成自己机器的路径。以下是本次构建机的示例。
+在根目录打开 PowerShell。请预先将 `JAVA_HOME` 指向 JDK 21。下面的示例使用 Android SDK 的默认安装目录。
 
 ```powershell
-$env:JAVA_HOME = 'E:\Android\jbr'
+& "$env:JAVA_HOME\bin\java.exe" -version
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
 python --version
 python .\scripts\package_faster_sdk.py
 ```
 
-Python 不在 PATH 时用 `& 'C:\实际路径\python.exe' .\scripts\package_faster_sdk.py`。已有 Wrapper、JDK 和 Maven 依赖缓存时可加 `--offline`。脚本先校验 SDK 自带的 KleidiAI v1.24.0 源码包，再解压到本工程的 .gradle 缓存。无需旧版端侧工程。工具链与依赖缓存未打入交接包。
+Python 不在 PATH 时可使用 Windows 的 `py -3.12 .\scripts\package_faster_sdk.py`。已有 Wrapper、JDK 和 Maven 依赖缓存时可加 `--offline`。脚本先校验 SDK 自带的 KleidiAI v1.24.0 源码包，再解压到本工程的 .gradle 缓存。无需旧版端侧工程。工具链与依赖缓存未打入交接包。
 
-只有命令退出码为 0 且最后打印 **SDK_VERIFIED** 才可交付。脚本更新 sdk-demo/libs 中的同名 AAR 和 sdk-release 中的固定文件，发版前另存上次交付。失败时不要把遗留的旧文件当成本次结果。
+打包时会扫描 AAR、示例 APK 和交接 ZIP 中的本机路径。发现本机目录时，请修正生成来源后重新打包。只有命令退出码为 0 且最后打印 **SDK_VERIFIED** 才可交付。脚本更新 sdk-demo/libs 中的同名 AAR 和 sdk-release 中的固定文件，发版前另存上次交付。失败时不要把遗留的旧文件当成本次结果。
 
 | 输出 | 用法 |
 | --- | --- |

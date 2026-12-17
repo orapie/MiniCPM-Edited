@@ -37,6 +37,7 @@ bash ./gradlew :app:verifyDebugDatabaseAssets
 - The read-only check prints `VALID dataset=three_body_2` and a fingerprint. The Gradle task runs `:app:assembleDebug` and checks the knowledge files, startup index, and prompt templates in the resulting APK. Look for `APK_VALID`.
 - The repository includes `llama.cpp-omni/` directly. No submodule setup is needed. The initial build downloads Gradle and Maven dependencies. ARM64 builds also fetch KleidiAI from GitHub.
 - On Windows, use `gradlew.bat`. If Python is available as `python`, run `gradlew.bat :app:verifyDebugDatabaseAssets -PdatabasePython=python`. The property also accepts an absolute path to the interpreter.
+- App and SDK `assembleDebug` and `assembleRelease` builds check the resulting APK or AAR for local build paths. To check an existing artifact, run `python3 scripts/verify_artifact_paths.py <package>`. A failed check leaves the local file in place. Rebuild it before distribution.
 - Find the APK at `app/build/outputs/apk/debug/MiniCPM-Edited-debug.apk` and the asset inventory at `app/build/reports/database/apk_inventory.json`.
 
 ### 3. Install the app
@@ -206,7 +207,7 @@ adb logcat -s TURN_TIMING:I DatabaseInstallation:I AssetBootstrapper:E MainActiv
 
 | Symptom | Where to look |
 | --- | --- |
-| SDK, NDK, or Python missing | Check `sdk.dir`, the SDK 36.1 minor version, and the exact NDK and CMake revisions. If Android Studio cannot find Python, pass `-PdatabasePython=/absolute/path/to/python3`. |
+| SDK, NDK, or Python missing | Check `sdk.dir`, the SDK 36.1 minor version, and the exact NDK and CMake revisions. If Android Studio cannot find Python, pass `-PdatabasePython=<python-executable>`. |
 | `NO_MATCHING_ABIS` or `UPDATE_INCOMPATIBLE` | Check the device ABI and rebuild for it, or check signing key compatibility, respectively. Uninstalling removes private weights and chats. |
 | Certificate or unexpected content error | Complete campus or public Wi-Fi sign-in on the device, or switch to a trusted network and tap **Retry download**. The downloader checks the GGUF header and attempts to resume with TLS verification enabled. |
 | Pack startup is slow or fails | Compare `DatabaseInstallation`’s `elapsed_ms` with `Database retrieval ready`’s `bind_ms`. Tap the failure banner to retry. For `RETAINED_PREVIOUS`, check the active fingerprint. |

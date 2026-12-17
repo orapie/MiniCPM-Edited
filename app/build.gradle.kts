@@ -1,5 +1,6 @@
 import java.util.Properties
 import javax.inject.Inject
+import com.android.build.api.artifact.SingleArtifact
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.ConfigurableFileCollection
 import org.gradle.api.file.FileSystemOperations
@@ -229,6 +230,17 @@ android {
 }
 
 androidComponents.onVariants { variant ->
+    val output = variant.artifacts.get(SingleArtifact.APK)
+    val variantName = variant.name.replaceFirstChar { it.uppercase() }
+    val verifyPaths = tasks.register<Exec>("verify${variantName}HostPaths") {
+        group = "verification"
+        val checker = rootProject.file("scripts/verify_artifact_paths.py")
+        val python = providers.gradleProperty("databasePython").orElse("python3")
+        inputs.files(checker, output)
+        doFirst { commandLine(python.get(), checker, output.get().asFile) }
+    }
+    tasks.matching { it.name == "assemble$variantName" }.configureEach { dependsOn(verifyPaths) }
+
     variant.sources.assets?.addGeneratedSourceDirectory(prepareDatabaseBundle, PrepareDatabaseBundleTask::outputDirectory)
     variant.sources.assets?.addGeneratedSourceDirectory(prepareProgramAssets, PrepareProgramAssetsTask::outputDirectory)
 }

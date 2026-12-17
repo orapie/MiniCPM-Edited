@@ -37,6 +37,7 @@ bash ./gradlew :app:verifyDebugDatabaseAssets
 - 第三条命令只读检查现有数据，成功时输出 `VALID dataset=three_body_2` 和指纹。最后一条会先执行 `:app:assembleDebug`，再检查 APK 中的知识包、启动索引和提示模板。通过时会输出 `APK_VALID`。
 - `llama.cpp-omni/` 已随仓库提交。首次构建需要联网下载 Gradle 和 Maven 依赖，ARM64 构建还会从 GitHub 获取 KleidiAI。无需初始化 Git 子模块。
 - Windows 可用 `gradlew.bat`，Python 命令为 `python` 时可运行 `gradlew.bat :app:verifyDebugDatabaseAssets -PdatabasePython=python`。也可将该属性设为 Python 可执行文件的绝对路径。
+- App 和 SDK 的 `assembleDebug`、`assembleRelease` 会检查 APK 或 AAR 中是否含有本机路径。可用 `python3 scripts/verify_artifact_paths.py <包文件>` 单独复查。检查失败后文件仍在本地，修复并重新构建后再分发。
 - 产物为 `app/build/outputs/apk/debug/MiniCPM-Edited-debug.apk`，资源清单位于 `app/build/reports/database/apk_inventory.json`。
 
 ### 3. 安装到设备
@@ -204,7 +205,7 @@ adb logcat -s TURN_TIMING:I DatabaseInstallation:I AssetBootstrapper:E MainActiv
 
 | 现象 | 优先检查 |
 | --- | --- |
-| 构建找不到 SDK、NDK 或 Python | 检查 `sdk.dir`、SDK 36.1 的小版本、NDK 和 CMake 精确版本。Android Studio 找不到 Python 时传入 `-PdatabasePython=/绝对路径/python3`。 |
+| 构建找不到 SDK、NDK 或 Python | 检查 `sdk.dir`、SDK 36.1 的小版本、NDK 和 CMake 精确版本。Android Studio 找不到 Python 时传入 `-PdatabasePython=<Python 可执行文件路径>`。 |
 | 安装提示 `NO_MATCHING_ABIS` 或 `UPDATE_INCOMPATIBLE` | 前者核对设备 ABI 并重建，后者检查安装包签名。卸载会丢失应用私有模型和会话。 |
 | 下载出现证书错误或页面内容异常 | 在手机上完成校园网或公共 Wi-Fi 认证，或切换到可信网络，点 **重试下载**。下载器会检查 GGUF 文件头并尝试续传，保留 TLS 校验。 |
 | 知识库准备时间长或失败 | 分别查看 `DatabaseInstallation` 的 `elapsed_ms` 和 `Database retrieval ready` 的 `bind_ms`。失败时点顶部提示重试。出现 `RETAINED_PREVIOUS` 时核对实际使用的数据指纹。 |

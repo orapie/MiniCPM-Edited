@@ -7,7 +7,7 @@
     "v2": true,
     "vector": true
   },
-  "dataset_fingerprint": "e19ca9fe8242686c9abd016d533a20421a7550692dbee12f31d95a8a2b962c3f",
+  "dataset_fingerprint": "4a488b3b18f9552e1be04fe29daa82fc365981cc0f4efa17bc9b8438bd0c05fc",
   "dataset_id": "three_body_2",
   "dataset_version": "2026-11-03-bge-stage2",
   "default_character_id": "luo_ji",
@@ -62,11 +62,11 @@
     },
     {
       "path": "knowledge_base_v2/character_knowledge_v2.sqlite3",
-      "sha256": "45c3ddedf21d72ad0399821f40a900632d845a77c2b9005d30bdf65627bd98c9"
+      "sha256": "9804eda55fb543619bba85b1a7cd44f9d730c6f78431220be5be530aadf80bd7"
     },
     {
       "path": "knowledge_base_v2/corpus/documents.jsonl",
-      "sha256": "a7f9e90f9e3fe908ee112e58531c3ac8122eb7a116ec5c31e667aba2202bed34"
+      "sha256": "aee0790caa72ead2065ff4cdd6346d63ac356b33a0677d54e5da5b2828a4422c"
     },
     {
       "path": "knowledge_base_v2/index/semantic_index_manifest.json",
@@ -74,7 +74,7 @@
     },
     {
       "path": "knowledge_base_v2/manifest.json",
-      "sha256": "3cd61dbf1c9aab64cc7182e422ea6ef4c8fc44b9fa73249864d2e7a68f05f099"
+      "sha256": "c544270c60ed1173386766f8f9d261bdfca5d088ba0740c07b7234aac3307728"
     },
     {
       "path": "reviewed/atomic_facts.json",
@@ -82,23 +82,23 @@
     },
     {
       "path": "runtime/android/knowledge_fallback.json",
-      "sha256": "be18c437403b95d9006ae768890816b01e0d1f011726d9c98f14aa5c1b491718"
+      "sha256": "f1564c7eef2a085fb638de2a86551705e72cb444bbf445f00ac6fec3103e41c7"
     },
     {
       "path": "runtime/android/reviewed_facts_v22.json",
-      "sha256": "01e28369c7aaaf561ca676f41be59e94c64fa0e22efb26e6f0133d2ebf4c85f2"
+      "sha256": "3867cbb7cfef23eadefdde74d6bf49a4ae8cf41c3920c4f39d6caf55a3d6f6f3"
     },
     {
       "path": "runtime/android/scene_candidates.json",
-      "sha256": "6cc8147f493ab69ef3833a51d3597ef2f2d0835033285ec44c2a56802701c011"
+      "sha256": "f2d7e55295b53952d0bb03f8515b1b5e5efd59b6e5a23217be25fac61535baa2"
     },
     {
       "path": "runtime/android/vector/bge_index.json",
-      "sha256": "ff0a5bba9ca27db34db7e21c8e20911cc84f0b4c8cf00bdf9aa77f2f55cc48d1"
+      "sha256": "87c2e19779b4d9cc11c234f0b8dcf77d69d56498e485fcb81ece694a39cd1957"
     },
     {
       "path": "runtime/android/vector/index.json",
-      "sha256": "c7263f5e9a1257cc6fb16d2b82fd9329f96b5e49cafd24f651368456eadfcf21"
+      "sha256": "3304e3004cac3627e34a4bd11a983026f6f654247885f0edeab158e18f01f197"
     },
     {
       "path": "story/story_events.jsonl",
